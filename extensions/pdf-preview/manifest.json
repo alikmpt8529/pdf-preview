@@ -1,0 +1,9 @@
+{
+  "id": "pdf-preview",
+  "name": "PDF Preview",
+  "version": "1.2.3",
+  "minAppVersion": "1.4.0",
+  "description": "現在のノートを A4 などの用紙サイズでページ区切りプレビューします。",
+  "author": "alikmpt8529",
+  "isDesktopOnly": false
+}
