@@ -96,7 +96,7 @@ data_path = Path(sys.argv[5])
 default_data = {
     "pageSize": "A4",
     "landscape": False,
-    "margin": "1",
+    "margin": "0",
     "includeName": False,
     "downscalePercent": 100,
     "syncFromObsidian": True,
