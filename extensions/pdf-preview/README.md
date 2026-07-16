@@ -1,14 +1,15 @@
 # PDF Preview
 
-Obsidian 用 PDF 出力プレビュープラグイン。現在開いている Markdown ノートを、PDF 書き出し前に用紙レイアウトで確認できます。
+Obsidian 用 PDF 出力プレビュープラグイン。現在開いている Markdown ノートを、**Obsidian 標準の「PDF にエクスポート」と同じ `printToPDF` 経路**で生成し、書き出し前に確認できます。
 
 ## 機能
 
-- A4 / Letter、縦向き / 横向きのプレビュー
-- Obsidian 標準の `pdfExportSettings` との同期
+- Obsidian 標準と同じ Electron `print-to-pdf`（`printToPDF`）でプレビュー生成
+- A3 / A4 / A5 / Legal / Letter / Tabloid、縦向き / 横向き
+- Obsidian 標準の `pdfExportSettings` との同期（推奨）
 - Mermaid 図のプレビュー表示
 - PDF 書き出しコマンドへのショートカット
-- 印刷プレビュー
+- 生成 PDF を OS 既定アプリで開いて印刷
 
 ## インストール
 
@@ -22,11 +23,13 @@ Obsidian 用 PDF 出力プレビュープラグイン。現在開いている Ma
 手動の場合は、本ディレクトリの `manifest.json` / `main.js` / `styles.css` を  
 `<vault>/.obsidian/plugins/pdf-preview/` にコピーし、コミュニティプラグインで有効化します。
 
+**デスクトップ版 Obsidian 専用**です（`printToPDF` を使うため）。
+
 ## 使い方
 
 1. Markdown ノートを開く
 2. リボンアイコン（ファイル）をクリック、またはコマンドパレットで `PDF 出力プレビューを開く`
-3. プレビューでレイアウトを確認
+3. プレビューでレイアウトを確認（必要なら「再生成」）
 4. 問題なければ `PDF を書き出し` をクリック
 
 ## 設定
@@ -35,12 +38,12 @@ Obsidian 用 PDF 出力プレビュープラグイン。現在開いている Ma
 
 | 設定 | 説明 |
 |------|------|
-| Obsidian 設定を同期 | `.obsidian/app.json` の `pdfExportSettings` を使う |
-| 用紙サイズ | A4 / Letter |
+| Obsidian 設定を同期 | `.obsidian/app.json` の `pdfExportSettings` を使う（推奨） |
+| 用紙サイズ | A3 / A4 / A5 / Legal / Letter / Tabloid |
 | 横向き | 横向きプレビュー |
-| 余白 | `0`=標準 / `1`=なし / `2`=最小（Obsidian と同じ） |
+| 余白 | `0`=標準 / `2`=最小 / `1`=なし（Obsidian と同じ marginsType） |
 | ファイル名を表示 | 1 ページ目先頭にノート名 |
-| 縮小率 | 10〜100% |
+| 縮小率 | 10〜100%（printToPDF の scale） |
 
 同期 ON のとき、用紙・余白などの個別項目は無効化され、Obsidian 側の値が優先されます。
 
@@ -56,40 +59,44 @@ openPreview()
   → getEffectiveSettings()   # 同期 ON なら app.json をマージ
   → PdfPreviewModal
        renderPreview()
-         1. 画面外 staging で MarkdownRenderer.render
-         2. Mermaid 補完描画 + 図幅フィット
-         3. paginateContent() でブロック単位ページ分割
-       exportPdf() / printPreview()
+         1. body 直下に `.print > .markdown-preview-view` を構築
+            （Obsidian 標準 print() と同じ骨格・theme-light）
+         2. MarkdownRenderer + Mermaid 補完
+         3. ipcRenderer.send('print-to-pdf', options)
+            （本体と同じ marginsType / scale / pageSize）
+         4. 生成 PDF を blob URL で iframe 表示
+       exportPdf()  … 本体のエクスポートコマンド
+       printPreview() … 一時 PDF を OS で開く
 ```
 
 ### 主要ファイル
 
 | ファイル | 役割 |
 |----------|------|
-| `main.js` | 設定、モーダル、ページネーション、コマンド |
-| `styles.css` | 用紙サイズ、印刷 DOM、`@media print` |
-| `manifest.json` | プラグイン ID / バージョン / 対応 Obsidian |
+| `main.js` | 設定、モーダル、printToPDF、コマンド |
+| `styles.css` | モーダル・iframe・一時 `.print` ソース |
+| `manifest.json` | プラグイン ID / バージョン / Desktop only |
 
-### ページ分割の要点
+### Obsidian 標準との対応
 
-- Obsidian 印刷と同じ DOM（`.print > .markdown-preview-view`）を再現する
-- 縮小は `transform: scale` + 幅の逆補正（`.pdf-preview-scale-wrap`）
-- 高さ超過判定は `scrollHeight` と `clientHeight` の比較（0.5px 余裕）
-- 1 ブロックがページ高さを超える場合は強制配置し、無限ループを避ける
-
-### 印刷時の注意
-
-`printPreview()` は `body.pdf-preview-is-printing` を付けてから `window.print()` する。  
-印刷用 CSS はこのクラスがあるときだけ他要素を隠すので、Obsidian 標準の PDF 出力スタイルには影響しない。
+| 項目 | 本体 | 本プラグイン |
+|------|------|--------------|
+| DOM | `body > .print > .markdown-preview-view` | 同じ |
+| テーマ | 一時的に `theme-light` | 同じ |
+| 生成 | `ipcRenderer.send('print-to-pdf', …)` | 同じ |
+| 余白 | `marginsType` + None/Minimal 時は margins=0 | 同じ |
+| 縮小 | `scale = downscalePercent/100` | 同じ |
+| 改ページ | Chromium printToPDF | 同じ（自前分割なし） |
 
 ### 既知の制約
 
-- プレビューは近似であり、Electron `printToPDF` の結果と 1px 単位では一致しない場合がある
-- ページ分割はブロック単位（段落・見出し・リスト等）。ブロック途中での分割は行わない
-- Mermaid は `window.mermaid` が無い環境ではプレビューできない
+- デスクトップ版専用（モバイルでは起動時に通知して終了）
+- Markdown 描画は公開 API の `MarkdownRenderer` を使う（本体内部の print 後処理と完全同一ではない場合がある）
+- プレビュー用一時 PDF は OS の temp に書き、モーダル閉じ時に削除する
+- 画面上の退避スタイルは `@media screen` 限定。print メディアに適用すると空 PDF になる
 
 ## 開発メモ
 
 - 変更後は `./scripts/install-pdf-preview.sh <vault>` で反映し、Obsidian をリロード
 - CSS クラスは `pdf-preview-` プレフィックスで他プラグインと衝突しにくくしている
-- PDF 書き出しは Obsidian 本体コマンドを呼ぶだけ（自前で PDF は生成しない）
+- 「PDF を書き出し」は Obsidian 本体コマンドを呼ぶだけ（設定ダイアログ付きの本書き出し）

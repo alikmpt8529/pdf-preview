@@ -2,9 +2,8 @@
  * PDF Preview — スタイル
  *
  * プレフィックス: `.pdf-preview-*`
- * 用紙サイズは `.is-a4|.is-letter` × `.is-portrait|.is-landscape` の組み合わせ。
- * 印刷時は `body.pdf-preview-is-printing` があるときのみ他要素を隠す
- * （Obsidian 標準の PDF 出力 CSS を壊さないため）。
+ * プレビュー本体は Obsidian 標準の printToPDF で生成した PDF を iframe 表示する。
+ * 印刷用ソース `.print.pdf-preview-print-source` は生成中のみ body 直下に置く。
  */
 
 /* -------------------------------------------------------------------------
@@ -41,151 +40,24 @@
 }
 
 /* -------------------------------------------------------------------------
-   キャンバス・ページ（用紙サイズ）
+   キャンバス（生成 PDF の表示領域）
    ------------------------------------------------------------------------- */
 
 .pdf-preview-preview-canvas {
-  overflow-y: auto;
-  overflow-x: hidden;
+  overflow: hidden;
   max-height: calc(92vh - 120px);
-  padding: 24px;
+  height: calc(92vh - 120px);
+  padding: 0;
   background: var(--background-modifier-border);
   border-radius: 8px;
 }
 
-.pdf-preview-preview-page {
-  position: relative;
-  margin: 0 auto 24px;
-  box-shadow: 0 2px 16px rgba(0, 0, 0, 0.18);
-  box-sizing: border-box;
-  overflow: hidden;
-  background: var(--background-primary, #fff);
-  color: var(--text-normal, #1e1e1e);
-}
-
-.pdf-preview-preview-page.is-a4.is-portrait {
-  width: 210mm;
-  height: 297mm;
-}
-
-.pdf-preview-preview-page.is-a4.is-landscape {
-  width: 297mm;
-  height: 210mm;
-}
-
-.pdf-preview-preview-page.is-letter.is-portrait {
-  width: 8.5in;
-  height: 11in;
-}
-
-.pdf-preview-preview-page.is-letter.is-landscape {
-  width: 11in;
-  height: 8.5in;
-}
-
-/* 測定用の不可視ページ（main.js のステージング） */
-.pdf-preview-preview-staging {
-  position: absolute;
-  left: -10000px;
-  top: 0;
-  visibility: hidden;
-  pointer-events: none;
-}
-
-.pdf-preview-page-label {
-  position: absolute;
-  right: 12mm;
-  bottom: 8mm;
-  font-size: 0.75em;
-  color: #888;
-  z-index: 2;
-  pointer-events: none;
-}
-
-/* -------------------------------------------------------------------------
-   印刷相当 DOM（Obsidian 標準と同じ骨格）
-   .print > .markdown-preview-view.markdown-rendered
-   ------------------------------------------------------------------------- */
-
-.pdf-preview-preview-page .print {
-  height: 100%;
-  box-sizing: border-box;
-  overflow: hidden;
-}
-
-.pdf-preview-preview-page .markdown-preview-view {
-  height: 100%;
-  max-height: 100%;
-  overflow: hidden;
-  -webkit-print-color-adjust: exact;
-  print-color-adjust: exact;
-  --font-text: var(--font-print) !important;
-}
-
-.pdf-preview-preview-page .markdown-preview-view mark {
-  color: initial;
-}
-
-.pdf-preview-preview-page .metadata-container {
-  display: none;
-}
-
-.pdf-preview-preview-page .markdown-embed-content {
-  max-height: none;
-  overflow: visible;
-}
-
-.pdf-preview-preview-page .callout-content {
-  display: inherit !important;
-}
-
-.pdf-preview-preview-page .external-link {
-  background: none;
-  padding-right: 0;
-}
-
-/* transform: scale のラッパ（幅は JS 側で 100/scale % に補正） */
-.pdf-preview-scale-wrap {
-  transform-origin: top left;
-}
-
-.pdf-preview-preview-page .markdown-preview-section {
-  overflow: visible;
-}
-
-/* -------------------------------------------------------------------------
-   改ページヒント・図・空状態
-   ------------------------------------------------------------------------- */
-
-.pdf-preview-preview-page h1,
-.pdf-preview-preview-page h2,
-.pdf-preview-preview-page h3,
-.pdf-preview-preview-page h4,
-.pdf-preview-preview-page h5,
-.pdf-preview-preview-page h6 {
-  break-after: avoid;
-}
-
-.pdf-preview-preview-page pre,
-.pdf-preview-preview-page table,
-.pdf-preview-preview-page .mermaid {
-  break-inside: avoid;
-}
-
-.pdf-preview-preview-page img {
-  max-width: 100%;
-  height: auto;
-}
-
-.pdf-preview-preview-page .mermaid {
-  overflow: hidden;
-  max-width: 100%;
-}
-
-.pdf-preview-preview-page .mermaid svg {
+.pdf-preview-pdf-frame {
   display: block;
-  max-width: 100%;
-  height: auto;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #525659;
 }
 
 .pdf-preview-preview-empty {
@@ -195,26 +67,65 @@
 }
 
 /* -------------------------------------------------------------------------
-   印刷（プラグイン印刷時のみ）
+   printToPDF 用ソース（生成中のみ body 直下）
+   Obsidian の @media print は `body > :not(.print)` を隠すため class `print` 必須。
+
+   画面上だけ退避する（@media screen）。
+   printToPDF は print メディアなので、ここを外さないと left:-10000px のまま
+   空の PDF になる。
    ------------------------------------------------------------------------- */
 
-@media print {
-  /* body.pdf-preview-is-printing があるときだけ他要素を隠す */
-  body.pdf-preview-is-printing > *:not(.pdf-preview-print-root) {
-    display: none !important;
+@media screen {
+  .print.pdf-preview-print-source {
+    position: fixed;
+    left: -10000px;
+    top: 0;
+    width: 100vw;
+    z-index: -1;
+    pointer-events: none;
   }
+}
 
-  .pdf-preview-print-root .pdf-preview-preview-page {
-    box-shadow: none;
-    margin: 0;
-    page-break-after: always;
-  }
+.print.pdf-preview-print-source .markdown-preview-view {
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+  --font-text: var(--font-print) !important;
+}
 
-  .pdf-preview-print-root .pdf-preview-preview-page:last-child {
-    page-break-after: auto;
-  }
+.print.pdf-preview-print-source .markdown-preview-view mark {
+  color: initial;
+}
 
-  .pdf-preview-print-root .pdf-preview-page-label {
-    display: none;
-  }
+.print.pdf-preview-print-source .metadata-container {
+  display: none;
+}
+
+.print.pdf-preview-print-source .markdown-embed-content {
+  max-height: none;
+  overflow: visible;
+}
+
+.print.pdf-preview-print-source .callout-content {
+  display: inherit !important;
+}
+
+.print.pdf-preview-print-source .external-link {
+  background: none;
+  padding-right: 0;
+}
+
+.print.pdf-preview-print-source img {
+  max-width: 100%;
+  height: auto;
+}
+
+.print.pdf-preview-print-source .mermaid {
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.print.pdf-preview-print-source .mermaid svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
 }

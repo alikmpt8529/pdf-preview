@@ -2,14 +2,14 @@
 
 Obsidian 用 **PDF 出力プレビュー** プラグインと、vault へのインストールスクリプトをまとめたリポジトリです。
 
-現在開いている Markdown ノートを、用紙サイズ・余白・向きに合わせてページ分割表示し、本書き出し前にレイアウトを確認できます。
+現在開いている Markdown ノートを、**Obsidian 標準と同じ `printToPDF` 経路**で PDF 化し、本書き出し前にレイアウトを確認できます。
 
 ## 構成
 
 ```
 pdf-preview/
 ├── extensions/pdf-preview/   # Obsidian プラグイン本体
-│   ├── main.js               # ロジック（ページネーション・UI・設定）
+│   ├── main.js               # ロジック（printToPDF・UI・設定）
 │   ├── styles.css            # モーダル・用紙・印刷スタイル
 │   ├── manifest.json
 │   └── README.md             # プラグイン詳細・設定・アーキテクチャ

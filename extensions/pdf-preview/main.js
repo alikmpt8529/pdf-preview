@@ -3,12 +3,14 @@
 /**
  * PDF Preview — Obsidian プラグイン
  *
- * Markdown ノートを用紙サイズでページ分割し、PDF 書き出し前にレイアウトを確認する。
- * ページ分割は「ステージング領域で Markdown を描画 → ブロック単位で実ページへ詰め込む」方式。
+ * Obsidian 標準の「PDF にエクスポート」と同じ経路でプレビューする:
+ *   1. body 直下に `.print > .markdown-preview-view` を構築
+ *   2. Electron `print-to-pdf`（printToPDF）で PDF を生成
+ *   3. 生成 PDF をモーダル内に表示
  *
  * 構成:
  *   - 設定・定数 / ヘルパー
- *   - PdfPreviewModal … プレビュー UI・ページネーション・印刷
+ *   - PdfPreviewModal … プレビュー UI・printToPDF・表示
  *   - PdfPreviewSettingTab … 設定画面
  *   - PdfPreviewPlugin … エントリポイント
  */
@@ -23,6 +25,10 @@ const {
   Component,
 } = require('obsidian');
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
 // ---------------------------------------------------------------------------
 // 設定・定数
 // ---------------------------------------------------------------------------
@@ -36,17 +42,27 @@ const DEFAULT_SETTINGS = {
   syncFromObsidian: true,
 };
 
-/**
- * Obsidian `pdfExportSettings.margin`（文字列キー）→ CSS padding。
- * Electron printToPDF の marginsType と対応: 0=Default / 1=None / 2=Minimal。
- */
-const MARGIN_MAP = {
-  '0': '12.7mm', // Default
-  '1': '0mm', // None
-  '2': '6.35mm', // Minimal (printableArea)
+/** Obsidian 本体と同じ用紙サイズ候補 */
+const PAGE_SIZE_OPTIONS = {
+  A3: 'A3',
+  A4: 'A4',
+  A5: 'A5',
+  Legal: 'Legal',
+  Letter: 'Letter',
+  Tabloid: 'Tabloid',
 };
 
-/** Obsidian 本体の PDF 書き出しコマンド ID（バージョン差を吸収するため複数候補） */
+/**
+ * Obsidian `pdfExportSettings.margin`（文字列キー）。
+ * Electron printToPDF の marginsType: 0=Default / 1=None / 2=Minimal。
+ */
+const MARGIN_LABELS = {
+  '0': '0（標準）',
+  '2': '2（最小）',
+  '1': '1（なし）',
+};
+
+/** Obsidian 本体の PDF 書き出しコマンド ID（バージョン差を吸収） */
 const EXPORT_COMMAND_IDS = [
   'export-pdf',
   'workspace:export-pdf',
@@ -54,30 +70,31 @@ const EXPORT_COMMAND_IDS = [
   'app:export-to-pdf',
 ];
 
+const PRINT_SOURCE_CLASS = 'pdf-preview-print-source';
+const PDF_READY_TIMEOUT_MS = 60000;
+const PRINT_SETTLE_MS = 200;
+
 // ---------------------------------------------------------------------------
 // ヘルパー
 // ---------------------------------------------------------------------------
 
-function marginToCss(marginKey) {
-  return MARGIN_MAP[marginKey] ?? MARGIN_MAP['0'];
+function getElectron() {
+  try {
+    return require('electron');
+  } catch (_error) {
+    return null;
+  }
 }
 
-/** `@page` 相当の用紙クラス名（例: `is-a4 is-portrait`）を返す */
-function pageClass(pageSize, landscape) {
-  const size = pageSize === 'Letter' ? 'letter' : 'a4';
-  const orient = landscape ? 'landscape' : 'portrait';
-  return `is-${size} is-${orient}`;
-}
-
-/**
- * 縮小率（%）→ CSS transform scale。
- * Obsidian 設定は 10〜100% だが、異常値でもプレビューが壊れないよう 0.1〜2 にクランプする。
- */
 function clampScale(downscalePercent) {
   return Math.max(0.1, Math.min(2, downscalePercent / 100));
 }
 
-/** vault の `.obsidian/app.json` から `pdfExportSettings` を読む。失敗時は空オブジェクト */
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** vault の `.obsidian/app.json` から `pdfExportSettings` を読む */
 async function readObsidianPdfSettings(app) {
   try {
     const raw = await app.vault.adapter.read('.obsidian/app.json');
@@ -88,6 +105,77 @@ async function readObsidianPdfSettings(app) {
   }
 }
 
+/** PDF バイト列からページ数を概算（/Type /Page を数える。失敗時は null） */
+function estimatePdfPageCount(pdfBuffer) {
+  try {
+    const text = pdfBuffer.toString('latin1');
+    const matches = text.match(/\/Type\s*\/Page\b/g);
+    return matches && matches.length > 0 ? matches.length : null;
+  } catch (_error) {
+    return null;
+  }
+}
+
+function buildPrintToPdfPayload(settings, filepath) {
+  const marginsType = parseInt(settings.margin, 10);
+  const scaleFactor = settings.downscalePercent;
+  const payload = {
+    filepath,
+    pageSize: settings.pageSize,
+    landscape: !!settings.landscape,
+    marginsType: Number.isFinite(marginsType) ? marginsType : 0,
+    scaleFactor,
+    scale: clampScale(scaleFactor),
+    open: false,
+  };
+
+  // Obsidian 本体と同じ: None / Minimal のとき margins を明示ゼロ
+  if (payload.marginsType === 1 || payload.marginsType === 2) {
+    payload.margins = { top: 0, left: 0, bottom: 0, right: 0 };
+  }
+
+  return payload;
+}
+
+/**
+ * Obsidian 標準と同じ IPC: print-to-pdf → main が webContents.printToPDF
+ * @returns {Promise<string>} 書き出した filepath
+ */
+function printToPdfViaObsidian(payload) {
+  const electron = getElectron();
+  if (!electron || !electron.ipcRenderer) {
+    return Promise.reject(
+      new Error('Electron が利用できません。デスクトップ版 Obsidian で実行してください。')
+    );
+  }
+
+  const { ipcRenderer } = electron;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('PDF 生成がタイムアウトしました'));
+    }, PDF_READY_TIMEOUT_MS);
+
+    const onDone = () => {
+      cleanup();
+      resolve(payload.filepath);
+    };
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      ipcRenderer.removeListener('print-to-pdf', onDone);
+    };
+
+    ipcRenderer.once('print-to-pdf', onDone);
+    try {
+      ipcRenderer.send('print-to-pdf', payload);
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
+  });
+}
+
 // ---------------------------------------------------------------------------
 // PdfPreviewModal — プレビュー UI
 // ---------------------------------------------------------------------------
@@ -96,7 +184,7 @@ class PdfPreviewModal extends Modal {
   /**
    * @param {import('obsidian').App} app
    * @param {PdfPreviewPlugin} plugin
-   * @param {import('obsidian').TFile} file プレビュー対象の Markdown
+   * @param {import('obsidian').TFile} file
    * @param {object} settings `getEffectiveSettings()` の結果
    */
   constructor(app, plugin, file, settings) {
@@ -104,9 +192,13 @@ class PdfPreviewModal extends Modal {
     this.plugin = plugin;
     this.file = file;
     this.settings = settings;
-    // MarkdownRenderer のライフサイクル管理（onClose で unload）
     this.component = new Component();
     this.metaEl = null;
+    this.canvasEl = null;
+    this.tempPdfPath = null;
+    this.objectUrl = null;
+    this.savedBodyClassName = null;
+    this.printRootEl = null;
   }
 
   onOpen() {
@@ -126,10 +218,13 @@ class PdfPreviewModal extends Modal {
     });
     this.metaEl = left.createDiv({
       cls: 'pdf-preview-preview-meta',
-      text: this.buildMetaText(1),
+      text: this.buildMetaText(null),
     });
 
     const actions = header.createDiv({ cls: 'pdf-preview-preview-actions' });
+    actions
+      .createEl('button', { text: '再生成' })
+      .addEventListener('click', () => this.renderPreview(containerEl));
     actions
       .createEl('button', { text: 'PDF を書き出し' })
       .addEventListener('click', () => this.exportPdf());
@@ -140,9 +235,11 @@ class PdfPreviewModal extends Modal {
   }
 
   buildMetaText(pageCount) {
+    const pages =
+      typeof pageCount === 'number' ? `${pageCount}ページ` : '生成中…';
     return `${this.file.basename} / ${this.settings.pageSize} / ${
       this.settings.landscape ? '横向き' : '縦向き'
-    } / ${pageCount}ページ`;
+    } / ${pages}（printToPDF）`;
   }
 
   updatePageMeta(pageCount) {
@@ -152,269 +249,178 @@ class PdfPreviewModal extends Modal {
   }
 
   /**
-   * Obsidian 標準印刷と同じ DOM 骨格を作る。
-   * `.print > .markdown-preview-view.markdown-rendered`（縮小時は間に scale-wrap）
-   *
-   * @returns {{ printRoot: HTMLElement, bodyWrapper: HTMLElement, contentHost: HTMLElement }}
+   * Obsidian 標準 print() と同じ DOM 骨格を body 直下に作る。
+   * `body > :not(.print)` が @media print で隠れるため、class に `print` が必須。
    */
-  createPrintView(parentEl, opts) {
-    const { scale, includeName, fileName, pageNum } = opts;
-    const printRoot = parentEl.createDiv({ cls: 'print' });
+  createPrintSource() {
+    this.savedBodyClassName = document.body.className;
+    document.body.addClass('theme-light');
+    document.body.removeClass('theme-dark');
+
+    const printRoot = document.body.createDiv({
+      cls: `print ${PRINT_SOURCE_CLASS}`,
+    });
+    this.printRootEl = printRoot;
+
     const bodyWrapper = printRoot.createDiv({
       cls: 'markdown-preview-view markdown-rendered',
     });
-
     bodyWrapper.toggleClass('rtl', !!this.app.vault.getConfig('rightToLeft'));
     bodyWrapper.toggleClass(
       'show-properties',
       this.app.vault.getConfig('propertiesInDocument') !== 'hidden'
     );
 
-    // Obsidian PDF と同様、ファイル名は 1 ページ目のみ
-    if (includeName && pageNum === 1) {
-      bodyWrapper.createEl('h1', { text: fileName });
+    if (this.settings.includeName) {
+      bodyWrapper.createEl('h1', { text: this.file.basename });
     }
 
-    let contentHost = bodyWrapper;
-    if (scale !== 1) {
-      // transform: scale はレイアウト高さを縮めないため、幅を逆補正して見た目を合わせる
-      contentHost = bodyWrapper.createDiv({ cls: 'pdf-preview-scale-wrap' });
-      contentHost.style.transform = `scale(${scale})`;
-      contentHost.style.transformOrigin = 'top left';
-      contentHost.style.width = `${100 / scale}%`;
-    }
+    return { printRoot, bodyWrapper };
+  }
 
-    return { printRoot, bodyWrapper, contentHost };
+  detachPrintSource() {
+    if (this.printRootEl) {
+      this.printRootEl.remove();
+      this.printRootEl = null;
+    }
+    if (this.savedBodyClassName !== null) {
+      document.body.className = this.savedBodyClassName;
+      this.savedBodyClassName = null;
+    }
+  }
+
+  revokeObjectUrl() {
+    if (this.objectUrl) {
+      URL.revokeObjectURL(this.objectUrl);
+      this.objectUrl = null;
+    }
+  }
+
+  cleanupTempPdf() {
+    this.revokeObjectUrl();
+    if (this.tempPdfPath) {
+      try {
+        if (fs.existsSync(this.tempPdfPath)) {
+          fs.unlinkSync(this.tempPdfPath);
+        }
+      } catch (_error) {
+        // 一時ファイル削除失敗は無視
+      }
+      this.tempPdfPath = null;
+    }
   }
 
   /**
-   * 1. 画面外ステージングで全文レンダリング
-   * 2. Mermaid / 図のフィット
-   * 3. ブロック単位で実ページへページネーション
+   * Markdown を Obsidian 標準と同じ `.print` に描画し、printToPDF で PDF 化して表示する。
    */
   async renderPreview(containerEl) {
+    this.cleanupTempPdf();
+    this.detachPrintSource();
+
+    if (this.canvasEl) {
+      this.canvasEl.remove();
+      this.canvasEl = null;
+    }
+
     const canvas = containerEl.createDiv({ cls: 'pdf-preview-preview-canvas' });
-    const pageMargin = marginToCss(this.settings.margin);
-    const pageCls = pageClass(this.settings.pageSize, this.settings.landscape);
-    const scale = clampScale(this.settings.downscalePercent);
-
-    // 測定用の不可視ページ（styles.css で画面外へ退避）
-    const staging = canvas.createDiv({
-      cls: `pdf-preview-preview-page pdf-preview-preview-staging theme-light ${pageCls}`,
+    this.canvasEl = canvas;
+    canvas.createDiv({
+      cls: 'pdf-preview-preview-empty',
+      text: 'Obsidian 標準と同じ printToPDF で生成しています…',
     });
-    staging.style.padding = pageMargin;
-
-    const { bodyWrapper: stagingBody } = this.createPrintView(staging, {
-      scale,
-      includeName: this.settings.includeName,
-      fileName: this.file.basename,
-      pageNum: 1,
-    });
+    this.updatePageMeta(null);
 
     try {
-      const markdown = await this.app.vault.read(this.file);
+      const { bodyWrapper } = this.createPrintSource();
+      const markdown = await this.app.vault.cachedRead(this.file);
       await MarkdownRenderer.render(
         this.app,
         markdown,
-        stagingBody,
+        bodyWrapper,
         this.file.path,
         this.component
       );
-      await this.renderMermaid(stagingBody);
-      this.fitDiagramsToWidth(stagingBody);
+      await this.renderMermaid(bodyWrapper);
+      await this.waitForImages(bodyWrapper);
+      // レイアウト確定（画面外でも寸法は計算される）
+      void bodyWrapper.offsetHeight;
+      await sleep(PRINT_SETTLE_MS);
 
-      const pageCount = this.paginateContent(canvas, staging, stagingBody, {
-        pageMargin,
-        pageCls,
-        scale,
-        includeName: this.settings.includeName,
-        fileName: this.file.basename,
+      if (!bodyWrapper.textContent || !bodyWrapper.textContent.trim()) {
+        throw new Error('印刷用コンテンツが空です（Markdown の描画に失敗した可能性）');
+      }
+
+      const tmpPath = path.join(
+        os.tmpdir(),
+        `obsidian-pdf-preview-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`
+      );
+      const payload = buildPrintToPdfPayload(this.settings, tmpPath);
+      await printToPdfViaObsidian(payload);
+
+      // print DOM は PDF 生成後に外す（画面に残さない）
+      this.detachPrintSource();
+
+      if (!fs.existsSync(tmpPath)) {
+        throw new Error('PDF ファイルが生成されませんでした');
+      }
+
+      this.tempPdfPath = tmpPath;
+      const pdfBuffer = fs.readFileSync(tmpPath);
+      const pageCount = estimatePdfPageCount(pdfBuffer);
+      this.objectUrl = URL.createObjectURL(
+        new Blob([pdfBuffer], { type: 'application/pdf' })
+      );
+
+      canvas.empty();
+      const frame = canvas.createEl('iframe', {
+        cls: 'pdf-preview-pdf-frame',
+        attr: {
+          title: 'PDF Preview',
+          src: this.objectUrl,
+        },
       });
+      frame.setAttr('type', 'application/pdf');
 
       this.updatePageMeta(pageCount);
-
-      // ページ分割後の実ページでも図幅を再調整（クローンではなく移動のため再実行が必要）
-      canvas
-        .querySelectorAll(
-          '.pdf-preview-preview-page:not(.pdf-preview-preview-staging) .markdown-preview-view'
-        )
-        .forEach((body) => {
-          this.fitDiagramsToWidth(body);
-        });
     } catch (error) {
+      this.detachPrintSource();
       canvas.empty();
       canvas.createDiv({
         cls: 'pdf-preview-preview-empty',
         text: `プレビュー生成に失敗しました: ${error.message}`,
       });
-    } finally {
-      staging.remove();
+      this.updatePageMeta(null);
+      if (this.metaEl) {
+        this.metaEl.setText(
+          `${this.file.basename} / エラー（デスクトップ版 Obsidian が必要です）`
+        );
+      }
     }
   }
 
-  /** 可視ページ 1 枚分の DOM を生成し、本文挿入先を返す */
-  createPage(canvas, opts) {
-    const { pageCls, pageMargin, scale, pageNum, includeName, fileName } = opts;
-    const page = canvas.createDiv({
-      cls: `pdf-preview-preview-page theme-light ${pageCls}`,
-    });
-    page.style.padding = pageMargin;
-    page.createDiv({ cls: 'pdf-preview-page-label', text: String(pageNum) });
-
-    const { bodyWrapper, contentHost } = this.createPrintView(page, {
-      scale,
-      includeName,
-      fileName,
-      pageNum,
-    });
-    const body = contentHost.createDiv({ cls: 'markdown-preview-section' });
-
-    return { page, body, bodyWrapper, contentHost };
-  }
-
-  getPreviewView(pageEl) {
-    return pageEl.querySelector('.markdown-preview-view');
-  }
-
-  /** レイアウト再計算を強制（offsetHeight 読み取りで reflow） */
-  forceLayout(el) {
-    if (el) {
-      void el.offsetHeight;
+  /** 画像の読み込み完了を待つ（失敗しても続行） */
+  async waitForImages(containerEl) {
+    const images = Array.from(containerEl.querySelectorAll('img'));
+    if (!images.length) {
+      return;
     }
-  }
-
-  getTitleHeight(bodyWrapper) {
-    const title = bodyWrapper?.querySelector(':scope > h1');
-    if (!title) {
-      return 0;
-    }
-    const style = getComputedStyle(title);
-    return (
-      title.offsetHeight +
-      parseFloat(style.marginTop) +
-      parseFloat(style.marginBottom)
+    await Promise.all(
+      images.map(
+        (img) =>
+          new Promise((resolve) => {
+            if (img.complete) {
+              resolve();
+              return;
+            }
+            const done = () => resolve();
+            img.addEventListener('load', done, { once: true });
+            img.addEventListener('error', done, { once: true });
+          })
+      )
     );
   }
 
-  /**
-   * ページに収められるコンテンツ高さ（スケール前の論理 px）。
-   * scale-wrap がある場合、タイトルは wrap 外なので容量計算から分離する。
-   */
-  getMaxContentHeight(pageEntry, scale) {
-    const view = pageEntry.bodyWrapper;
-    if (!view) {
-      return 0;
-    }
-    const viewHeight = view.clientHeight;
-    const titleHeight = this.getTitleHeight(view);
-    const factor = scale || 1;
-
-    if (pageEntry.contentHost !== pageEntry.bodyWrapper) {
-      return titleHeight + Math.max(0, viewHeight - titleHeight) / factor;
-    }
-    return viewHeight / factor;
-  }
-
-  /** 現在ページに載っているコンテンツの実高さ（タイトル分を含む） */
-  getBodyContentHeight(pageEntry) {
-    const host = pageEntry.contentHost || pageEntry.body;
-    this.forceLayout(pageEntry.page);
-    let height = host.scrollHeight;
-    const title = pageEntry.bodyWrapper?.querySelector(':scope > h1');
-    if (title && !host.contains(title)) {
-      height += this.getTitleHeight(pageEntry.bodyWrapper);
-    }
-    return height;
-  }
-
-  pageOverflows(pageEntry, scale) {
-    const capacity = this.getMaxContentHeight(pageEntry, scale);
-    const used = this.getBodyContentHeight(pageEntry);
-    // サブピクセル誤差で無限分割しないよう 0.5px の余裕
-    return used > capacity + 0.5;
-  }
-
-  /**
-   * ステージング上のブロックを、はみ出さないよう順に実ページへ移動する。
-   * 1 ブロックがページ高さを超える場合はそのまま載せ、以降の分割を続行する。
-   *
-   * @returns {number} 生成ページ数
-   */
-  paginateContent(canvas, staging, sourceBody, opts) {
-    const { pageMargin, pageCls, scale, includeName, fileName } = opts;
-    const section =
-      sourceBody.querySelector('.markdown-preview-section') ||
-      sourceBody.querySelector('.markdown-preview-sizer');
-    const blocks = section
-      ? Array.from(section.children)
-      : Array.from(sourceBody.children);
-
-    const pages = [];
-    let current = this.createPage(canvas, {
-      pageCls,
-      pageMargin,
-      scale,
-      pageNum: 1,
-      includeName,
-      fileName,
-    });
-    pages.push(current);
-
-    if (blocks.length === 0) {
-      this.updatePageLabels(pages);
-      return 1;
-    }
-
-    for (const block of blocks) {
-      current.body.appendChild(block);
-      this.forceLayout(current.page);
-
-      while (this.pageOverflows(current, scale)) {
-        const overflowBlock = current.body.lastElementChild;
-        if (!overflowBlock) {
-          break;
-        }
-
-        current.body.removeChild(overflowBlock);
-
-        // 空ページに戻せない巨大ブロック → 強制配置して次へ
-        if (current.body.childElementCount === 0) {
-          current.body.appendChild(overflowBlock);
-          break;
-        }
-
-        current = this.createPage(canvas, {
-          pageCls,
-          pageMargin,
-          scale,
-          pageNum: pages.length + 1,
-          includeName: false,
-          fileName,
-        });
-        pages.push(current);
-        current.body.appendChild(overflowBlock);
-        this.forceLayout(current.page);
-      }
-    }
-
-    this.updatePageLabels(pages);
-    return pages.length;
-  }
-
-  updatePageLabels(pages) {
-    const total = pages.length;
-    pages.forEach((entry, index) => {
-      const label = entry.page.querySelector('.pdf-preview-page-label');
-      if (label) {
-        label.setText(`${index + 1} / ${total}`);
-      }
-    });
-  }
-
-  /**
-   * MarkdownRenderer 後も SVG 未生成の `.mermaid` を、グローバル mermaid で補完描画する。
-   * Obsidian 本体が既に描画済みなら何もしない。
-   */
+  /** Obsidian 本体が未描画の `.mermaid` を補完 */
   async renderMermaid(containerEl) {
     const nodes = Array.from(containerEl.querySelectorAll('.mermaid')).filter(
       (node) => !node.querySelector('svg')
@@ -441,42 +447,7 @@ class PdfPreviewModal extends Modal {
     }
   }
 
-  /** Mermaid SVG がページ幅を超えないよう max-width を計算して適用 */
-  fitDiagramsToWidth(containerEl) {
-    const view = containerEl.closest('.markdown-preview-view') || containerEl;
-    const page = containerEl.closest('.pdf-preview-preview-page');
-    if (!page) {
-      return;
-    }
-
-    const pageStyle = getComputedStyle(page);
-    const viewStyle = getComputedStyle(view);
-    const maxWidth =
-      page.clientWidth -
-      parseFloat(pageStyle.paddingLeft) -
-      parseFloat(pageStyle.paddingRight) -
-      parseFloat(viewStyle.paddingLeft) -
-      parseFloat(viewStyle.paddingRight);
-
-    containerEl.querySelectorAll('.mermaid').forEach((node) => {
-      node.style.overflow = 'hidden';
-      node.style.maxWidth = '100%';
-
-      const svg = node.querySelector('svg');
-      if (!svg) {
-        return;
-      }
-
-      svg.style.display = 'block';
-      svg.style.maxWidth = `${maxWidth}px`;
-      svg.style.width = '100%';
-      svg.style.height = 'auto';
-      svg.style.transform = '';
-      node.style.height = '';
-    });
-  }
-
-  /** Obsidian 標準の PDF 書き出しコマンドを探して実行する */
+  /** Obsidian 標準の PDF 書き出しコマンドを実行 */
   async exportPdf() {
     for (const commandId of EXPORT_COMMAND_IDS) {
       if (this.app.commands.findCommand(commandId)) {
@@ -486,37 +457,49 @@ class PdfPreviewModal extends Modal {
         return;
       }
     }
-    new Notice('PDF 書き出しコマンドが見つかりません。Obsidian 標準の「PDF にエクスポート」を使ってください。');
+    new Notice(
+      'PDF 書き出しコマンドが見つかりません。Obsidian 標準の「PDF にエクスポート」を使ってください。'
+    );
   }
 
   /**
-   * プレビューページを一時 DOM にクローンし、`body.pdf-preview-is-printing` 付きで window.print()。
-   * 印刷 CSS は当該クラスがあるときのみ他要素を隠す（標準 PDF 出力を壊さない）。
+   * 生成済み PDF を一時的に `.print` 相当ではなく、
+   * システム標準の PDF 表示（blob URL）を新しいタブ相当で開いて印刷しやすくする。
+   * Electron では iframe 内 PDF の印刷が制限されることがあるため、
+   * 一時ファイルを OS 既定アプリで開く。
    */
   printPreview() {
-    const pages = this.contentEl.querySelectorAll(
-      '.pdf-preview-preview-page:not(.pdf-preview-preview-staging)'
-    );
-    if (!pages.length) {
-      new Notice('印刷対象のプレビューがありません');
+    if (!this.tempPdfPath || !fs.existsSync(this.tempPdfPath)) {
+      new Notice('印刷できる PDF がありません。先にプレビューを生成してください。');
       return;
     }
 
-    const printRoot = document.createElement('div');
-    printRoot.className = 'pdf-preview-print-root';
-    pages.forEach((page) => {
-      printRoot.appendChild(page.cloneNode(true));
-    });
-    document.body.appendChild(printRoot);
-    document.body.addClass('pdf-preview-is-printing');
-    window.print();
-    document.body.removeClass('pdf-preview-is-printing');
-    printRoot.remove();
+    const electron = getElectron();
+    try {
+      if (electron && electron.shell && typeof electron.shell.openPath === 'function') {
+        electron.shell.openPath(this.tempPdfPath);
+        new Notice('生成 PDF を開きました。そこから印刷できます。');
+        return;
+      }
+    } catch (_error) {
+      // fall through
+    }
+
+    // フォールバック: blob URL を別ウィンドウで開く
+    if (this.objectUrl) {
+      window.open(this.objectUrl, '_blank');
+      return;
+    }
+
+    new Notice('印刷用の PDF を開けませんでした');
   }
 
   onClose() {
+    this.detachPrintSource();
+    this.cleanupTempPdf();
     this.component.unload();
     this.contentEl.empty();
+    this.canvasEl = null;
   }
 }
 
@@ -535,10 +518,14 @@ class PdfPreviewSettingTab extends PluginSettingTab {
     containerEl.empty();
 
     containerEl.createEl('h3', { text: 'PDF プレビュー設定' });
+    containerEl.createEl('p', {
+      cls: 'setting-item-description',
+      text: 'プレビューは Obsidian 標準の printToPDF と同じ経路で生成します。',
+    });
 
     new Setting(containerEl)
       .setName('Obsidian 設定を同期')
-      .setDesc('vault の pdfExportSettings をプレビューに反映する')
+      .setDesc('vault の pdfExportSettings をプレビューに反映する（推奨）')
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.syncFromObsidian).onChange(async (value) => {
           this.plugin.settings.syncFromObsidian = value;
@@ -550,16 +537,16 @@ class PdfPreviewSettingTab extends PluginSettingTab {
     if (this.plugin.settings.syncFromObsidian) {
       containerEl.createEl('p', {
         cls: 'setting-item-description',
-        text: '同期 ON のときは Obsidian の「PDF にエクスポート」設定が優先されます。未指定時は A4 縦です。',
+        text: '同期 ON のときは Obsidian の「PDF にエクスポート」設定が優先されます。',
       });
     }
 
     new Setting(containerEl)
       .setName('用紙サイズ')
-      .setDesc('プレビュー用紙サイズ（既定: A4）')
+      .setDesc('Obsidian 標準と同じ候補')
       .addDropdown((dropdown) =>
         dropdown
-          .addOptions({ A4: 'A4', Letter: 'Letter' })
+          .addOptions(PAGE_SIZE_OPTIONS)
           .setValue(this.plugin.settings.pageSize)
           .setDisabled(this.plugin.settings.syncFromObsidian)
           .onChange(async (value) => {
@@ -570,7 +557,7 @@ class PdfPreviewSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('横向き')
-      .setDesc('横向きレイアウトでプレビューする')
+      .setDesc('横向きレイアウト')
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.settings.landscape)
@@ -583,14 +570,10 @@ class PdfPreviewSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('余白')
-      .setDesc('Obsidian 標準: 0=標準 / 1=なし / 2=最小')
+      .setDesc('Obsidian 標準: 0=標準 / 2=最小 / 1=なし（printToPDF marginsType）')
       .addDropdown((dropdown) =>
         dropdown
-          .addOptions({
-            '0': '0（標準）',
-            '1': '1（なし）',
-            '2': '2（最小）',
-          })
+          .addOptions(MARGIN_LABELS)
           .setValue(this.plugin.settings.margin)
           .setDisabled(this.plugin.settings.syncFromObsidian)
           .onChange(async (value) => {
@@ -614,7 +597,7 @@ class PdfPreviewSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('縮小率')
-      .setDesc('Obsidian 標準の縮小率（10〜100%）')
+      .setDesc('Obsidian 標準の縮小率（10〜100%、printToPDF の scale）')
       .addSlider((slider) =>
         slider
           .setLimits(10, 100, 1)
@@ -685,6 +668,11 @@ module.exports = class PdfPreviewPlugin extends Plugin {
   }
 
   async openPreview() {
+    if (!getElectron()) {
+      new Notice('PDF Preview はデスクトップ版 Obsidian でのみ利用できます');
+      return;
+    }
+
     const file = this.app.workspace.getActiveFile();
     if (!file || file.extension !== 'md') {
       new Notice('Markdown ノートを開いてから実行してください');
