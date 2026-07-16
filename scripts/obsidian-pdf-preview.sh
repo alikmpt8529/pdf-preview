@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PDF Preview プラグインのラッパー
+# install-pdf-preview.sh への互換ラッパー（引数をそのまま転送する）
 #
 # 使い方:
 #   ./scripts/obsidian-pdf-preview.sh

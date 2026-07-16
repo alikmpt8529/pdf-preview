@@ -1,4 +1,15 @@
-/* PDF Preview */
+/**
+ * PDF Preview — スタイル
+ *
+ * プレフィックス: `.pdf-preview-*`
+ * 用紙サイズは `.is-a4|.is-letter` × `.is-portrait|.is-landscape` の組み合わせ。
+ * 印刷時は `body.pdf-preview-is-printing` があるときのみ他要素を隠す
+ * （Obsidian 標準の PDF 出力 CSS を壊さないため）。
+ */
+
+/* -------------------------------------------------------------------------
+   モーダル・ヘッダー
+   ------------------------------------------------------------------------- */
 
 .pdf-preview-preview-modal.modal {
   width: min(96vw, 920px);
@@ -28,6 +39,10 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+
+/* -------------------------------------------------------------------------
+   キャンバス・ページ（用紙サイズ）
+   ------------------------------------------------------------------------- */
 
 .pdf-preview-preview-canvas {
   overflow-y: auto;
@@ -68,6 +83,7 @@
   height: 8.5in;
 }
 
+/* 測定用の不可視ページ（main.js のステージング） */
 .pdf-preview-preview-staging {
   position: absolute;
   left: -10000px;
@@ -86,7 +102,11 @@
   pointer-events: none;
 }
 
-/* Obsidian 標準印刷と同じ DOM: .print > .markdown-preview-view.markdown-rendered */
+/* -------------------------------------------------------------------------
+   印刷相当 DOM（Obsidian 標準と同じ骨格）
+   .print > .markdown-preview-view.markdown-rendered
+   ------------------------------------------------------------------------- */
+
 .pdf-preview-preview-page .print {
   height: 100%;
   box-sizing: border-box;
@@ -124,6 +144,7 @@
   padding-right: 0;
 }
 
+/* transform: scale のラッパ（幅は JS 側で 100/scale % に補正） */
 .pdf-preview-scale-wrap {
   transform-origin: top left;
 }
@@ -131,6 +152,10 @@
 .pdf-preview-preview-page .markdown-preview-section {
   overflow: visible;
 }
+
+/* -------------------------------------------------------------------------
+   改ページヒント・図・空状態
+   ------------------------------------------------------------------------- */
 
 .pdf-preview-preview-page h1,
 .pdf-preview-preview-page h2,
@@ -169,8 +194,12 @@
   color: var(--text-muted);
 }
 
+/* -------------------------------------------------------------------------
+   印刷（プラグイン印刷時のみ）
+   ------------------------------------------------------------------------- */
+
 @media print {
-  /* プラグインの印刷時のみ適用（Obsidian 標準 PDF 出力を壊さない） */
+  /* body.pdf-preview-is-printing があるときだけ他要素を隠す */
   body.pdf-preview-is-printing > *:not(.pdf-preview-print-root) {
     display: none !important;
   }

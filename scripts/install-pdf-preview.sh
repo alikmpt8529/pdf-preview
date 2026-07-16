@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # PDF Preview プラグインを Obsidian vault にインストールする
 #
+# 処理内容:
+#   1. extensions/pdf-preview を <vault>/.obsidian/plugins/pdf-preview へコピー
+#   2. community-plugins.json に id を追加（または --disable で削除）
+#   3. 旧 ID `rnote-pdf-preview` があれば設定を引き継ぎ、旧ディレクトリを削除
+#
 # 使い方:
 #   ./scripts/install-pdf-preview.sh
 #   ./scripts/install-pdf-preview.sh /path/to/vault
@@ -9,11 +14,12 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RNOTE_CONFIG_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-EXTENSION_SRC="${RNOTE_CONFIG_ROOT}/extensions/pdf-preview"
+# リポジトリルート（scripts/ の親）。引数なし時のデフォルト vault にも使う
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+EXTENSION_SRC="${REPO_ROOT}/extensions/pdf-preview"
 PLUGIN_ID="pdf-preview"
 
-VAULT_ROOT="${RNOTE_CONFIG_ROOT}"
+VAULT_ROOT="${REPO_ROOT}"
 DISABLE=false
 
 usage() {
@@ -62,6 +68,7 @@ if [[ ! -d "${EXTENSION_SRC}" ]]; then
 fi
 
 PLUGIN_DEST="${VAULT_ROOT}/.obsidian/plugins/${PLUGIN_ID}"
+# 旧プラグイン ID からの移行用（設定引き継ぎ後に削除）
 OLD_PLUGIN_ID="rnote-pdf-preview"
 OLD_PLUGIN_DEST="${VAULT_ROOT}/.obsidian/plugins/${OLD_PLUGIN_ID}"
 COMMUNITY_PLUGINS="${VAULT_ROOT}/.obsidian/community-plugins.json"
@@ -74,7 +81,8 @@ cp "${EXTENSION_SRC}/manifest.json" "${PLUGIN_DEST}/manifest.json"
 cp "${EXTENSION_SRC}/main.js" "${PLUGIN_DEST}/main.js"
 cp "${EXTENSION_SRC}/styles.css" "${PLUGIN_DEST}/styles.css"
 
-python3 - "${COMMUNITY_PLUGINS}" "${PLUGIN_ID}" "rnote-pdf-preview" "${DISABLE}" "${PLUGIN_DEST}/data.json" <<'PY'
+# community-plugins.json の更新と data.json のデフォルト補完
+python3 - "${COMMUNITY_PLUGINS}" "${PLUGIN_ID}" "${OLD_PLUGIN_ID}" "${DISABLE}" "${PLUGIN_DEST}/data.json" <<'PY'
 import json
 import sys
 from pathlib import Path

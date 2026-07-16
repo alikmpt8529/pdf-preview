@@ -1,5 +1,18 @@
 'use strict';
 
+/**
+ * PDF Preview — Obsidian プラグイン
+ *
+ * Markdown ノートを用紙サイズでページ分割し、PDF 書き出し前にレイアウトを確認する。
+ * ページ分割は「ステージング領域で Markdown を描画 → ブロック単位で実ページへ詰め込む」方式。
+ *
+ * 構成:
+ *   - 設定・定数 / ヘルパー
+ *   - PdfPreviewModal … プレビュー UI・ページネーション・印刷
+ *   - PdfPreviewSettingTab … 設定画面
+ *   - PdfPreviewPlugin … エントリポイント
+ */
+
 const {
   Plugin,
   PluginSettingTab,
@@ -10,6 +23,10 @@ const {
   Component,
 } = require('obsidian');
 
+// ---------------------------------------------------------------------------
+// 設定・定数
+// ---------------------------------------------------------------------------
+
 const DEFAULT_SETTINGS = {
   pageSize: 'A4',
   landscape: false,
@@ -19,13 +36,17 @@ const DEFAULT_SETTINGS = {
   syncFromObsidian: true,
 };
 
-// Obsidian pdfExportSettings.margin → Electron printToPDF marginsType
+/**
+ * Obsidian `pdfExportSettings.margin`（文字列キー）→ CSS padding。
+ * Electron printToPDF の marginsType と対応: 0=Default / 1=None / 2=Minimal。
+ */
 const MARGIN_MAP = {
   '0': '12.7mm', // Default
   '1': '0mm', // None
   '2': '6.35mm', // Minimal (printableArea)
 };
 
+/** Obsidian 本体の PDF 書き出しコマンド ID（バージョン差を吸収するため複数候補） */
 const EXPORT_COMMAND_IDS = [
   'export-pdf',
   'workspace:export-pdf',
@@ -33,20 +54,30 @@ const EXPORT_COMMAND_IDS = [
   'app:export-to-pdf',
 ];
 
+// ---------------------------------------------------------------------------
+// ヘルパー
+// ---------------------------------------------------------------------------
+
 function marginToCss(marginKey) {
   return MARGIN_MAP[marginKey] ?? MARGIN_MAP['0'];
 }
 
+/** `@page` 相当の用紙クラス名（例: `is-a4 is-portrait`）を返す */
 function pageClass(pageSize, landscape) {
   const size = pageSize === 'Letter' ? 'letter' : 'a4';
   const orient = landscape ? 'landscape' : 'portrait';
   return `is-${size} is-${orient}`;
 }
 
+/**
+ * 縮小率（%）→ CSS transform scale。
+ * Obsidian 設定は 10〜100% だが、異常値でもプレビューが壊れないよう 0.1〜2 にクランプする。
+ */
 function clampScale(downscalePercent) {
   return Math.max(0.1, Math.min(2, downscalePercent / 100));
 }
 
+/** vault の `.obsidian/app.json` から `pdfExportSettings` を読む。失敗時は空オブジェクト */
 async function readObsidianPdfSettings(app) {
   try {
     const raw = await app.vault.adapter.read('.obsidian/app.json');
@@ -57,12 +88,23 @@ async function readObsidianPdfSettings(app) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// PdfPreviewModal — プレビュー UI
+// ---------------------------------------------------------------------------
+
 class PdfPreviewModal extends Modal {
+  /**
+   * @param {import('obsidian').App} app
+   * @param {PdfPreviewPlugin} plugin
+   * @param {import('obsidian').TFile} file プレビュー対象の Markdown
+   * @param {object} settings `getEffectiveSettings()` の結果
+   */
   constructor(app, plugin, file, settings) {
     super(app);
     this.plugin = plugin;
     this.file = file;
     this.settings = settings;
+    // MarkdownRenderer のライフサイクル管理（onClose で unload）
     this.component = new Component();
     this.metaEl = null;
   }
@@ -109,6 +151,12 @@ class PdfPreviewModal extends Modal {
     }
   }
 
+  /**
+   * Obsidian 標準印刷と同じ DOM 骨格を作る。
+   * `.print > .markdown-preview-view.markdown-rendered`（縮小時は間に scale-wrap）
+   *
+   * @returns {{ printRoot: HTMLElement, bodyWrapper: HTMLElement, contentHost: HTMLElement }}
+   */
   createPrintView(parentEl, opts) {
     const { scale, includeName, fileName, pageNum } = opts;
     const printRoot = parentEl.createDiv({ cls: 'print' });
@@ -122,12 +170,14 @@ class PdfPreviewModal extends Modal {
       this.app.vault.getConfig('propertiesInDocument') !== 'hidden'
     );
 
+    // Obsidian PDF と同様、ファイル名は 1 ページ目のみ
     if (includeName && pageNum === 1) {
       bodyWrapper.createEl('h1', { text: fileName });
     }
 
     let contentHost = bodyWrapper;
     if (scale !== 1) {
+      // transform: scale はレイアウト高さを縮めないため、幅を逆補正して見た目を合わせる
       contentHost = bodyWrapper.createDiv({ cls: 'pdf-preview-scale-wrap' });
       contentHost.style.transform = `scale(${scale})`;
       contentHost.style.transformOrigin = 'top left';
@@ -137,12 +187,18 @@ class PdfPreviewModal extends Modal {
     return { printRoot, bodyWrapper, contentHost };
   }
 
+  /**
+   * 1. 画面外ステージングで全文レンダリング
+   * 2. Mermaid / 図のフィット
+   * 3. ブロック単位で実ページへページネーション
+   */
   async renderPreview(containerEl) {
     const canvas = containerEl.createDiv({ cls: 'pdf-preview-preview-canvas' });
     const pageMargin = marginToCss(this.settings.margin);
     const pageCls = pageClass(this.settings.pageSize, this.settings.landscape);
     const scale = clampScale(this.settings.downscalePercent);
 
+    // 測定用の不可視ページ（styles.css で画面外へ退避）
     const staging = canvas.createDiv({
       cls: `pdf-preview-preview-page pdf-preview-preview-staging theme-light ${pageCls}`,
     });
@@ -177,6 +233,7 @@ class PdfPreviewModal extends Modal {
 
       this.updatePageMeta(pageCount);
 
+      // ページ分割後の実ページでも図幅を再調整（クローンではなく移動のため再実行が必要）
       canvas
         .querySelectorAll(
           '.pdf-preview-preview-page:not(.pdf-preview-preview-staging) .markdown-preview-view'
@@ -195,6 +252,7 @@ class PdfPreviewModal extends Modal {
     }
   }
 
+  /** 可視ページ 1 枚分の DOM を生成し、本文挿入先を返す */
   createPage(canvas, opts) {
     const { pageCls, pageMargin, scale, pageNum, includeName, fileName } = opts;
     const page = canvas.createDiv({
@@ -218,6 +276,7 @@ class PdfPreviewModal extends Modal {
     return pageEl.querySelector('.markdown-preview-view');
   }
 
+  /** レイアウト再計算を強制（offsetHeight 読み取りで reflow） */
   forceLayout(el) {
     if (el) {
       void el.offsetHeight;
@@ -237,6 +296,10 @@ class PdfPreviewModal extends Modal {
     );
   }
 
+  /**
+   * ページに収められるコンテンツ高さ（スケール前の論理 px）。
+   * scale-wrap がある場合、タイトルは wrap 外なので容量計算から分離する。
+   */
   getMaxContentHeight(pageEntry, scale) {
     const view = pageEntry.bodyWrapper;
     if (!view) {
@@ -252,6 +315,7 @@ class PdfPreviewModal extends Modal {
     return viewHeight / factor;
   }
 
+  /** 現在ページに載っているコンテンツの実高さ（タイトル分を含む） */
   getBodyContentHeight(pageEntry) {
     const host = pageEntry.contentHost || pageEntry.body;
     this.forceLayout(pageEntry.page);
@@ -266,9 +330,16 @@ class PdfPreviewModal extends Modal {
   pageOverflows(pageEntry, scale) {
     const capacity = this.getMaxContentHeight(pageEntry, scale);
     const used = this.getBodyContentHeight(pageEntry);
+    // サブピクセル誤差で無限分割しないよう 0.5px の余裕
     return used > capacity + 0.5;
   }
 
+  /**
+   * ステージング上のブロックを、はみ出さないよう順に実ページへ移動する。
+   * 1 ブロックがページ高さを超える場合はそのまま載せ、以降の分割を続行する。
+   *
+   * @returns {number} 生成ページ数
+   */
   paginateContent(canvas, staging, sourceBody, opts) {
     const { pageMargin, pageCls, scale, includeName, fileName } = opts;
     const section =
@@ -306,6 +377,7 @@ class PdfPreviewModal extends Modal {
 
         current.body.removeChild(overflowBlock);
 
+        // 空ページに戻せない巨大ブロック → 強制配置して次へ
         if (current.body.childElementCount === 0) {
           current.body.appendChild(overflowBlock);
           break;
@@ -339,6 +411,10 @@ class PdfPreviewModal extends Modal {
     });
   }
 
+  /**
+   * MarkdownRenderer 後も SVG 未生成の `.mermaid` を、グローバル mermaid で補完描画する。
+   * Obsidian 本体が既に描画済みなら何もしない。
+   */
   async renderMermaid(containerEl) {
     const nodes = Array.from(containerEl.querySelectorAll('.mermaid')).filter(
       (node) => !node.querySelector('svg')
@@ -365,6 +441,7 @@ class PdfPreviewModal extends Modal {
     }
   }
 
+  /** Mermaid SVG がページ幅を超えないよう max-width を計算して適用 */
   fitDiagramsToWidth(containerEl) {
     const view = containerEl.closest('.markdown-preview-view') || containerEl;
     const page = containerEl.closest('.pdf-preview-preview-page');
@@ -399,6 +476,7 @@ class PdfPreviewModal extends Modal {
     });
   }
 
+  /** Obsidian 標準の PDF 書き出しコマンドを探して実行する */
   async exportPdf() {
     for (const commandId of EXPORT_COMMAND_IDS) {
       if (this.app.commands.findCommand(commandId)) {
@@ -411,6 +489,10 @@ class PdfPreviewModal extends Modal {
     new Notice('PDF 書き出しコマンドが見つかりません。Obsidian 標準の「PDF にエクスポート」を使ってください。');
   }
 
+  /**
+   * プレビューページを一時 DOM にクローンし、`body.pdf-preview-is-printing` 付きで window.print()。
+   * 印刷 CSS は当該クラスがあるときのみ他要素を隠す（標準 PDF 出力を壊さない）。
+   */
   printPreview() {
     const pages = this.contentEl.querySelectorAll(
       '.pdf-preview-preview-page:not(.pdf-preview-preview-staging)'
@@ -437,6 +519,10 @@ class PdfPreviewModal extends Modal {
     this.contentEl.empty();
   }
 }
+
+// ---------------------------------------------------------------------------
+// PdfPreviewSettingTab
+// ---------------------------------------------------------------------------
 
 class PdfPreviewSettingTab extends PluginSettingTab {
   constructor(app, plugin) {
@@ -543,6 +629,10 @@ class PdfPreviewSettingTab extends PluginSettingTab {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Plugin エントリポイント
+// ---------------------------------------------------------------------------
+
 module.exports = class PdfPreviewPlugin extends Plugin {
   async onload() {
     await this.loadSettings();
@@ -573,6 +663,10 @@ module.exports = class PdfPreviewPlugin extends Plugin {
     await this.saveData(this.settings);
   }
 
+  /**
+   * プレビューに使う実効設定。
+   * `syncFromObsidian` が true のとき、app.json の pdfExportSettings で上書きする。
+   */
   async getEffectiveSettings() {
     if (!this.settings.syncFromObsidian) {
       return { ...this.settings };
