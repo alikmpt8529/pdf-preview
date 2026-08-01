@@ -78,8 +78,9 @@ if [[ -f "${OLD_PLUGIN_DEST}/data.json" && ! -f "${PLUGIN_DEST}/data.json" ]]; t
   cp "${OLD_PLUGIN_DEST}/data.json" "${PLUGIN_DEST}/data.json"
 fi
 cp "${EXTENSION_SRC}/manifest.json" "${PLUGIN_DEST}/manifest.json"
-cp "${EXTENSION_SRC}/main.js" "${PLUGIN_DEST}/main.js"
 cp "${EXTENSION_SRC}/styles.css" "${PLUGIN_DEST}/styles.css"
+# 機能分割した JS モジュールをすべてコピー（main.js が require する）
+cp "${EXTENSION_SRC}"/*.js "${PLUGIN_DEST}/"
 
 # community-plugins.json の更新と data.json のデフォルト補完
 python3 - "${COMMUNITY_PLUGINS}" "${PLUGIN_ID}" "${OLD_PLUGIN_ID}" "${DISABLE}" "${PLUGIN_DEST}/data.json" <<'PY'

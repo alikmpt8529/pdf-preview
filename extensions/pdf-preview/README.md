@@ -20,7 +20,7 @@ Obsidian 用 PDF 出力プレビュープラグイン。現在開いている Ma
 ./scripts/install-pdf-preview.sh /path/to/vault
 ```
 
-手動の場合は、本ディレクトリの `manifest.json` / `main.js` / `styles.css` を  
+手動の場合は、本ディレクトリの `manifest.json` / `styles.css` / すべての `*.js` を  
 `<vault>/.obsidian/plugins/pdf-preview/` にコピーし、コミュニティプラグインで有効化します。
 
 **デスクトップ版 Obsidian 専用**です（`printToPDF` を使うため）。
@@ -73,9 +73,31 @@ openPreview()
 
 | ファイル | 役割 |
 |----------|------|
-| `main.js` | 設定、モーダル、printToPDF、コマンド |
+| `main.js` | エントリポイント（Plugin・コマンド） |
+| `constants.js` | 既定値・用紙/余白ラベル・定数 |
+| `print-to-pdf.js` | Electron IPC・printToPDF・本体書き出し |
+| `settings.js` | 設定タブ・`getEffectiveSettings` |
+| `render.js` | Mermaid 補完・画像読み込み待ち |
+| `modal.js` | プレビュー UI・生成フロー |
 | `styles.css` | モーダル・iframe・一時 `.print` ソース |
 | `manifest.json` | プラグイン ID / バージョン / Desktop only |
+
+### クラス
+
+| クラス | ファイル | 親クラス | 説明 |
+|--------|----------|----------|------|
+| `PdfPreviewPlugin` | `main.js` | `Plugin` | プラグイン本体。設定の永続化、リボン/コマンド登録、プレビュー起動。UI や PDF 生成は他モジュールへ委譲 |
+| `PdfPreviewModal` | `modal.js` | `Modal` | プレビューモーダル。`.print` DOM 構築 → printToPDF → iframe 表示。一時 PDF の寿命管理 |
+| `PdfPreviewSettingTab` | `settings.js` | `PluginSettingTab` | 設定画面。同期トグルと用紙/余白などの UI。同期 ON 時は個別項目を無効化 |
+
+関係の概略:
+
+```
+PdfPreviewPlugin
+  ├─ PdfPreviewSettingTab   # 設定 → コミュニティプラグイン設定に表示
+  └─ openPreview()
+       └─ PdfPreviewModal   # モーダル内で printToPDF まで完結
+```
 
 ### Obsidian 標準との対応
 

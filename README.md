@@ -9,10 +9,15 @@ Obsidian 用 **PDF 出力プレビュー** プラグインと、vault へのイ�
 ```
 pdf-preview/
 ├── extensions/pdf-preview/   # Obsidian プラグイン本体
-│   ├── main.js               # ロジック（printToPDF・UI・設定）
-│   ├── styles.css            # モーダル・用紙・印刷スタイル
+│   ├── main.js               # PdfPreviewPlugin（エントリ）
+│   ├── constants.js          # 既定値・定数
+│   ├── print-to-pdf.js       # Electron IPC / 書き出し
+│   ├── settings.js           # PdfPreviewSettingTab・実効設定
+│   ├── render.js             # Mermaid / 画像待ち
+│   ├── modal.js              # PdfPreviewModal（プレビュー UI）
+│   ├── styles.css
 │   ├── manifest.json
-│   └── README.md             # プラグイン詳細・設定・アーキテクチャ
+│   └── README.md
 └── scripts/
     ├── install-pdf-preview.sh      # vault へコピー＆有効化
     └── obsidian-pdf-preview.sh     # 上記の薄いラッパー
