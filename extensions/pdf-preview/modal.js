@@ -5,6 +5,9 @@
  *
  * クラス:
  *   PdfPreviewModal … プレビュー UI と PDF 生成フローを担当する Modal サブクラス
+ *
+ * 一時 PDF は OS の temp に書き、モーダルを閉じたときに削除する。
+ * 印刷は、その一時ファイルを OS の PDF ビューアで開いて行う。
  */
 
 const fs = require('fs');
@@ -57,6 +60,7 @@ class PdfPreviewModal extends Modal {
     this.printRootEl = null;
   }
 
+  /** ヘッダーを描き、すぐにプレビュー生成を始める */
   onOpen() {
     const { contentEl, modalEl } = this;
     modalEl.addClass('pdf-preview-preview-modal');
@@ -65,6 +69,7 @@ class PdfPreviewModal extends Modal {
     this.renderPreview(contentEl);
   }
 
+  /** タイトル、メタ、再生成 / 書き出し / 印刷 / 閉じるを描く */
   renderChrome(containerEl) {
     const header = containerEl.createDiv({ cls: 'pdf-preview-preview-header' });
     const left = header.createDiv();
@@ -90,6 +95,7 @@ class PdfPreviewModal extends Modal {
     actions.createEl('button', { text: '閉じる' }).addEventListener('click', () => this.close());
   }
 
+  /** ヘッダーのメタ行（ノート名 / 用紙 / 向き / ページ数）を組み立てる */
   buildMetaText(pageCount) {
     const pages =
       typeof pageCount === 'number' ? `${pageCount}ページ` : '生成中…';
@@ -98,6 +104,7 @@ class PdfPreviewModal extends Modal {
     } / ${pages}（printToPDF）`;
   }
 
+  /** 生成後のページ数をメタ行へ反映する */
   updatePageMeta(pageCount) {
     if (this.metaEl) {
       this.metaEl.setText(this.buildMetaText(pageCount));
@@ -134,6 +141,7 @@ class PdfPreviewModal extends Modal {
     return { printRoot, bodyWrapper };
   }
 
+  /** 一時 `.print` を外し、body のクラスを生成前に戻す */
   detachPrintSource() {
     if (this.printRootEl) {
       this.printRootEl.remove();
@@ -145,6 +153,7 @@ class PdfPreviewModal extends Modal {
     }
   }
 
+  /** iframe 用の blob URL を破棄する */
   revokeObjectUrl() {
     if (this.objectUrl) {
       URL.revokeObjectURL(this.objectUrl);
@@ -152,6 +161,7 @@ class PdfPreviewModal extends Modal {
     }
   }
 
+  /** blob URL と OS temp のプレビュー PDF を削除する */
   cleanupTempPdf() {
     this.revokeObjectUrl();
     if (this.tempPdfPath) {
@@ -298,12 +308,16 @@ class PdfPreviewModal extends Modal {
     new Notice('印刷用の PDF を開けませんでした');
   }
 
+  /** 印刷ソース、一時 PDF、MarkdownRenderer 用 Component を破棄する */
   onClose() {
     this.detachPrintSource();
     this.cleanupTempPdf();
     this.component.unload();
     this.contentEl.empty();
     this.canvasEl = null;
+    if (this.plugin && this.plugin.previewModal === this) {
+      this.plugin.previewModal = null;
+    }
   }
 }
 

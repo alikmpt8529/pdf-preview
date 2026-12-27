@@ -1,11 +1,22 @@
 'use strict';
 
+/**
+ * print-to-pdf.js — PDF 生成と本体書き出し
+ *
+ * Obsidian デスクトップの Electron IPC `print-to-pdf` を呼び、
+ * 標準の「PDF にエクスポート」と同じ printToPDF 経路でファイルを作る。
+ * 本書き出しは自前保存せず、本体コマンドへ委譲する。
+ *
+ * デスクトップ専用。`getElectron()` が null ならモバイル等で使えない。
+ */
+
 const { Notice } = require('obsidian');
 const {
   EXPORT_COMMAND_IDS,
   PDF_READY_TIMEOUT_MS,
 } = require('./constants.js');
 
+/** Electron モジュールを返す。使えない環境では null */
 function getElectron() {
   try {
     return require('electron');
@@ -14,10 +25,12 @@ function getElectron() {
   }
 }
 
+/** 縮小率（%）を printToPDF の scale に変換し、0.1〜2 に収める */
 function clampScale(downscalePercent) {
   return Math.max(0.1, Math.min(2, downscalePercent / 100));
 }
 
+/** 指定ミリ秒だけ待つ */
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -33,6 +46,10 @@ function estimatePdfPageCount(pdfBuffer) {
   }
 }
 
+/**
+ * 実効設定から print-to-pdf IPC の payload を組み立てる。
+ * marginsType が 1（なし）または 2（最小）のときは margins を明示的に 0 にする。
+ */
 function buildPrintToPdfPayload(settings, filepath) {
   const marginsType = parseInt(settings.margin, 10);
   const scaleFactor = settings.downscalePercent;

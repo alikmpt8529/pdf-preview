@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
-# install-pdf-preview.sh への互換ラッパー（引数をそのまま転送する）
+# Obsidian 向けの互換ラッパー
+#
+# 役割:
+#   以前のスクリプト名 `obsidian-pdf-preview.sh` を残し、
+#   実処理は install-pdf-preview.sh に任せる。
+#   `--disable` と vault パスだけを解釈し、それ以外のオプションは扱わない。
+#   `--bundle` を使う場合は install-pdf-preview.sh を直接実行する。
 #
 # 使い方:
 #   ./scripts/obsidian-pdf-preview.sh
 #   ./scripts/obsidian-pdf-preview.sh /path/to/vault
 #   ./scripts/obsidian-pdf-preview.sh --disable
+#   ./scripts/obsidian-pdf-preview.sh --disable /path/to/vault
 
 set -euo pipefail
 
@@ -14,6 +21,7 @@ INSTALLER="${SCRIPT_DIR}/install-pdf-preview.sh"
 DISABLE=false
 VAULT_ARGS=()
 
+# このラッパーが解釈するオプションだけを表示する
 usage() {
   cat <<'EOF'
 Obsidian PDF プレビュー インストールスクリプト
@@ -24,6 +32,8 @@ Obsidian PDF プレビュー インストールスクリプト
 オプション:
   --disable    プラグインを無効化
   --help       ヘルプを表示
+
+--bundle など追加オプションは ./scripts/install-pdf-preview.sh を使う。
 EOF
 }
 

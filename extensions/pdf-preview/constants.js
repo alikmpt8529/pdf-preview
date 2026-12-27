@@ -1,6 +1,16 @@
 'use strict';
 
-/** プラグイン未設定時の既定値 */
+/**
+ * constants.js — プラグイン全体で使う定数
+ *
+ * 設定の既定値、用紙・余白の選択肢、本体コマンド ID、
+ * 印刷ソースの CSS クラス、タイムアウトをここに集める。
+ * 値を変えるときは settings.js / print-to-pdf.js / インストールスクリプトの
+ * default_data も揃える。
+ */
+
+/** プラグイン未設定時の既定値。data.json に無いキーを埋める */
+
 const DEFAULT_SETTINGS = {
   pageSize: 'A4',
   landscape: false,
@@ -41,7 +51,10 @@ const EXPORT_COMMAND_IDS = [
 /** body 直下の一時印刷ソースに付与する識別クラス */
 const PRINT_SOURCE_CLASS = 'pdf-preview-print-source';
 
+/** print-to-pdf の完了待ち上限。超えたらプレビュー生成を失敗にする */
 const PDF_READY_TIMEOUT_MS = 60000;
+
+/** Markdown 描画後、printToPDF する前にレイアウト確定を待つ時間 */
 const PRINT_SETTLE_MS = 200;
 
 module.exports = {

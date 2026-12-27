@@ -1,5 +1,13 @@
 'use strict';
 
+/**
+ * render.js — 印刷ソース描画の待ち処理
+ *
+ * MarkdownRenderer の直後は、画像や Mermaid がまだ確定していないことがある。
+ * printToPDF の前にここで完了を待ち、欠けた図や空白ページを減らす。
+ * どちらも失敗してもプレビュー全体は止めない。
+ */
+
 /** 画像の読み込み完了を待つ（失敗しても続行） */
 async function waitForImages(containerEl) {
   const images = Array.from(containerEl.querySelectorAll('img'));

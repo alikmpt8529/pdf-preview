@@ -3,7 +3,8 @@
   "name": "PDF Preview",
   "version": "1.3.2",
   "minAppVersion": "1.4.0",
-  "description": "Obsidian 標準の printToPDF と同じ経路で PDF 出力をプレビューします。",
+  "description": "Preview the current Markdown note as PDF before export, using the same print-to-PDF path as Obsidian.",
   "author": "alikmpt8529",
+  "authorUrl": "https://github.com/alikmpt8529",
   "isDesktopOnly": true
 }

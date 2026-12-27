@@ -8,6 +8,9 @@
  *
  * 関数:
  *   readObsidianPdfSettings / getEffectiveSettings … vault / 同期設定の読み取り
+ *
+ * 同期 ON のときは個別項目を無効化し、プレビューには app.json の値を使う。
+ * 設定の保存先はプラグインの data.json。
  */
 
 const { PluginSettingTab, Setting } = require('obsidian');
@@ -65,11 +68,11 @@ class PdfPreviewSettingTab extends PluginSettingTab {
     this.plugin = plugin;
   }
 
+  /** 同期トグルと用紙・余白などの設定項目を描画する */
   display() {
     const { containerEl } = this;
     containerEl.empty();
 
-    containerEl.createEl('h3', { text: 'PDF プレビュー設定' });
     containerEl.createEl('p', {
       cls: 'setting-item-description',
       text: 'プレビューは Obsidian 標準の printToPDF と同じ経路で生成します。',

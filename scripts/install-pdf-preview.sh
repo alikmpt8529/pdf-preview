@@ -1,15 +1,25 @@
 #!/usr/bin/env bash
 # PDF Preview プラグインを Obsidian vault にインストールする
 #
+# 役割:
+#   開発中の vault へプラグインを配置し、コミュニティプラグインとして有効化する。
+#   対象は手元の vault。公開配布は GitHub Release の 3 ファイルで行う。
+#
 # 処理内容:
-#   1. extensions/pdf-preview を <vault>/.obsidian/plugins/pdf-preview へコピー
+#   1. プラグインファイルを <vault>/.obsidian/plugins/pdf-preview へコピー
+#      - 通常: extensions/pdf-preview の分割 JS
+#      - --bundle: dist/ の公開用 main.js / styles.css
 #   2. community-plugins.json に id を追加（または --disable で削除）
 #   3. 旧 ID `rnote-pdf-preview` があれば設定を引き継ぎ、旧ディレクトリを削除
+#   4. data.json が無ければ既定値で作り、欠けたキーだけ補う
 #
 # 使い方:
 #   ./scripts/install-pdf-preview.sh
 #   ./scripts/install-pdf-preview.sh /path/to/vault
+#   ./scripts/install-pdf-preview.sh --bundle /path/to/vault
 #   ./scripts/install-pdf-preview.sh --disable /path/to/vault
+#
+# --bundle の前に node scripts/build-plugin.js が必要。
 
 set -euo pipefail
 
@@ -21,7 +31,9 @@ PLUGIN_ID="pdf-preview"
 
 VAULT_ROOT="${REPO_ROOT}"
 DISABLE=false
+USE_BUNDLE=false
 
+# 標準出力へ用法を出す
 usage() {
   cat <<'EOF'
 PDF Preview インストーラー
@@ -31,11 +43,13 @@ PDF Preview インストーラー
 
 オプション:
   --disable    プラグインを無効化する
+  --bundle     dist/ の公開用ファイルを入れる
   --help       ヘルプを表示
 
 例:
   ./scripts/install-pdf-preview.sh
   ./scripts/install-pdf-preview.sh ../self-study
+  ./scripts/install-pdf-preview.sh --bundle ../self-study
   ./scripts/install-pdf-preview.sh --disable ../self-study
 EOF
 }
@@ -44,6 +58,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --disable)
       DISABLE=true
+      shift
+      ;;
+    --bundle)
+      USE_BUNDLE=true
       shift
       ;;
     --help|-h)
@@ -77,12 +95,29 @@ mkdir -p "${PLUGIN_DEST}"
 if [[ -f "${OLD_PLUGIN_DEST}/data.json" && ! -f "${PLUGIN_DEST}/data.json" ]]; then
   cp "${OLD_PLUGIN_DEST}/data.json" "${PLUGIN_DEST}/data.json"
 fi
-cp "${EXTENSION_SRC}/manifest.json" "${PLUGIN_DEST}/manifest.json"
+# 公開用 manifest はリポジトリルートが正。拡張側はビルド時に同期する
+if [[ -f "${REPO_ROOT}/manifest.json" ]]; then
+  cp "${REPO_ROOT}/manifest.json" "${PLUGIN_DEST}/manifest.json"
+else
+  cp "${EXTENSION_SRC}/manifest.json" "${PLUGIN_DEST}/manifest.json"
+fi
 cp "${EXTENSION_SRC}/styles.css" "${PLUGIN_DEST}/styles.css"
-# 機能分割した JS モジュールをすべてコピー（main.js が require する）
-cp "${EXTENSION_SRC}"/*.js "${PLUGIN_DEST}/"
+# 前回の分割モジュールやバンドルが残らないようにする
+find "${PLUGIN_DEST}" -maxdepth 1 -name '*.js' -delete
+if [[ "${USE_BUNDLE}" == "true" ]]; then
+  if [[ ! -f "${REPO_ROOT}/dist/main.js" ]]; then
+    echo "dist/main.js がありません。先に node scripts/build-plugin.js を実行してください。" >&2
+    exit 1
+  fi
+  cp "${REPO_ROOT}/dist/main.js" "${PLUGIN_DEST}/main.js"
+  cp "${REPO_ROOT}/dist/styles.css" "${PLUGIN_DEST}/styles.css"
+else
+  # 開発中は分割 JS をそのままコピーする。Community 配布は dist/main.js を使う
+  cp "${EXTENSION_SRC}"/*.js "${PLUGIN_DEST}/"
+fi
 
-# community-plugins.json の更新と data.json のデフォルト補完
+# community-plugins.json の有効化・無効化と、data.json の欠キー補完
+# default_data の margin は constants.js の DEFAULT_SETTINGS と同じ "0" にする
 python3 - "${COMMUNITY_PLUGINS}" "${PLUGIN_ID}" "${OLD_PLUGIN_ID}" "${DISABLE}" "${PLUGIN_DEST}/data.json" <<'PY'
 import json
 import sys
