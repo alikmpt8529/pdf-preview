@@ -11,9 +11,11 @@ Preview the current Markdown note as PDF before export, using the same print-to-
 | `main.js` | プラグイン本体。設定・リボン・コマンドを登録し、プレビューを開く |
 | `constants.js` | 既定値、用紙・余白ラベル、コマンド ID、タイムアウト |
 | `print-to-pdf.js` | Electron の print-to-pdf IPC と、本体の PDF 書き出しコマンド |
-| `settings.js` | 設定画面と、Obsidian の pdfExportSettings を反映した実効設定 |
+| `settings.js` | 設定画面と、Obsidian の pdfExportSettings を反映した実効設定。設定フォルダは `Vault.configDir` |
 | `render.js` | printToPDF 前の画像待ちと Mermaid 補完 |
-| `modal.js` | プレビュー画面。印刷ソース構築、PDF 生成、iframe 表示、一時ファイル削除 |
+| `modal.js` | プレビュー画面。印刷ソース構築、PDF 生成、N-up、iframe 表示、保存、一時ファイル削除 |
+| `nup.js` | ソース PDF を 2-up / 4-up に面付けする |
+| `vendor/pdf-lib.min.js` | 面付け用の pdf-lib。開発インストール時にコピーし、公開ビルドでは `main.js` に含める |
 | `styles.css` | モーダル、iframe、生成中だけ置く印刷ソース |
 | `manifest.json` | プラグイン ID と版。ルートの `manifest.json` と一致させる。JSON なのでコメントは書けない |
 

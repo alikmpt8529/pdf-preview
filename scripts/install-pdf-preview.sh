@@ -7,7 +7,7 @@
 #
 # 処理内容:
 #   1. プラグインファイルを <vault>/.obsidian/plugins/pdf-preview へコピー
-#      - 通常: extensions/pdf-preview の分割 JS
+#      - 通常: extensions/pdf-preview の分割 JS と vendor/
 #      - --bundle: dist/ の公開用 main.js / styles.css
 #   2. community-plugins.json に id を追加（または --disable で削除）
 #   3. 旧 ID `rnote-pdf-preview` があれば設定を引き継ぎ、旧ディレクトリを削除
@@ -104,6 +104,7 @@ fi
 cp "${EXTENSION_SRC}/styles.css" "${PLUGIN_DEST}/styles.css"
 # 前回の分割モジュールやバンドルが残らないようにする
 find "${PLUGIN_DEST}" -maxdepth 1 -name '*.js' -delete
+rm -rf "${PLUGIN_DEST}/vendor"
 if [[ "${USE_BUNDLE}" == "true" ]]; then
   if [[ ! -f "${REPO_ROOT}/dist/main.js" ]]; then
     echo "dist/main.js がありません。先に node scripts/build-plugin.js を実行してください。" >&2
@@ -112,8 +113,11 @@ if [[ "${USE_BUNDLE}" == "true" ]]; then
   cp "${REPO_ROOT}/dist/main.js" "${PLUGIN_DEST}/main.js"
   cp "${REPO_ROOT}/dist/styles.css" "${PLUGIN_DEST}/styles.css"
 else
-  # 開発中は分割 JS をそのままコピーする。Community 配布は dist/main.js を使う
+  # 開発中は分割 JS と面付け用 vendor をコピーする。Community 配布は dist/main.js を使う
   cp "${EXTENSION_SRC}"/*.js "${PLUGIN_DEST}/"
+  if [[ -d "${EXTENSION_SRC}/vendor" ]]; then
+    cp -R "${EXTENSION_SRC}/vendor" "${PLUGIN_DEST}/vendor"
+  fi
 fi
 
 # community-plugins.json の有効化・無効化と、data.json の欠キー補完
@@ -136,6 +140,10 @@ default_data = {
     "includeName": False,
     "downscalePercent": 100,
     "syncFromObsidian": True,
+    "pagesPerSheet": 1,
+    "nupMarginMm": 5,
+    "nupGapMm": 3,
+    "nupBorder": True,
 }
 
 if community_path.exists():
@@ -179,5 +187,5 @@ else
   echo "反映手順:"
   echo "  1. Obsidian で対象 vault を開く"
   echo "  2. 設定 > コミュニティプラグイン で '${PLUGIN_ID}' が ON か確認"
-  echo "  3. ノートを開き、コマンド「PDF 出力プレビューを開く」を実行"
+  echo "  3. ノートを開き、コマンド「PDF Preview: Open preview」を実行"
 fi

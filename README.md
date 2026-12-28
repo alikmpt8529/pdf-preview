@@ -13,6 +13,8 @@ This is a third-party community plugin. It is not made by Obsidian.
 - Portrait or landscape
 - Optional sync with Obsidian `pdfExportSettings`
 - Mermaid diagrams in the preview
+- N-up preview: 1, 2, or 4 pages per sheet
+- Save the imposed preview PDF
 - Shortcut to Obsidian's PDF export command
 - Open the generated PDF in the system viewer for printing
 
@@ -35,10 +37,14 @@ After the plugin is listed in the community directory:
 
 ### Manual installation
 
-1. Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/alikmpt8529/pdf-preview/releases).
-2. Create the folder `<vault>/.obsidian/plugins/pdf-preview/`.
-3. Copy the three files into that folder.
+GitHub のソース ZIP や、vault と同じ階層に置いたリポジトリフォルダでは動きません。Release の 3 ファイルを、vault 内のプラグインフォルダへ入れてください。
+
+1. Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/alikmpt8529/pdf-preview/releases). `pdf-preview.zip` contains the same three files. Do not use the repository source ZIP.
+2. Create the folder `<vault>/.obsidian/plugins/pdf-preview/`. This is inside the vault, not beside it.
+3. Copy the three files into that folder. If you downloaded the zip, extract it so that `manifest.json` sits directly inside `pdf-preview/`.
 4. Reload Obsidian and enable **PDF Preview** under **Settings → Community plugins**.
+
+Desktop Obsidian is required.
 
 ### From this repository
 
@@ -52,29 +58,38 @@ Local development can also copy the source modules without bundling. Community r
 ## Usage
 
 1. Open a Markdown note.
-2. Select the file ribbon icon, or run **PDF 出力プレビューを開く** from the command palette.
-3. Check the layout in the preview. Select **再生成** if you need to rebuild the PDF.
-4. Select **PDF を書き出し** to open Obsidian's export dialog.
+2. Select the file ribbon icon, or run **PDF Preview: Open preview** from the command palette.
+3. Check the layout in the preview. Select **Regenerate** if you need to rebuild the PDF.
+4. Select **Save this layout** to save the preview PDF, including 2-up or 4-up layout.
+5. Select **Export PDF** to open Obsidian's 1-up export dialog.
 
 ## Settings
 
 Open **Settings → PDF Preview**.
 
+The first group has no heading. **Page imposition** is a separate section.
+
 | Setting | Description |
 |---------|-------------|
-| Sync with Obsidian | Use `pdfExportSettings` from `.obsidian/app.json` |
+| Sync with Obsidian | Use `pdfExportSettings` from the vault config folder |
 | Paper size | A3 / A4 / A5 / Legal / Letter / Tabloid |
 | Landscape | Preview in landscape |
-| Margin | `0` default / `2` minimal / `1` none |
+| Margin | Default / Minimal / None |
 | Show file name | Show the note name as a heading on the first page |
 | Scale | 10–100%, same as Obsidian's downscale percent |
+| Pages per sheet | 1 / 2 / 4. Available even when sync is on |
+| Show borders | Draw a thin line around each imposed page |
+| Outer margin | Sheet margin in mm for N-up. Default `5` |
+| Page gap | Gap between imposed pages in mm. Default `3` |
 
-When sync is on, paper size and the other layout fields follow Obsidian's PDF export settings.
+When sync is on, paper size and the other layout fields follow Obsidian's PDF export settings. N-up settings stay under this plugin.
 
 ## Commands
 
-- `PDF 出力プレビューを開く` — open the preview for the active note
-- `PDF を書き出し（現在のノート）` — run Obsidian's PDF export command
+Obsidian prefixes command names with the plugin name.
+
+- `Open preview` — open the preview for the active note
+- `Export PDF` — run Obsidian's PDF export command
 
 ## Disclosures
 
@@ -83,9 +98,10 @@ Required by the [Obsidian developer policies](https://docs.obsidian.md/community
 - **Network** — This plugin does not make network requests.
 - **Account / payment** — No account or payment is required.
 - **Telemetry** — This plugin does not collect telemetry.
-- **Files outside the vault** — The plugin writes a temporary preview PDF to the operating system temp folder (`os.tmpdir()`), reads it back for display, and deletes it when the preview closes. Printing may open that temporary file in the system PDF viewer.
-- **Vault files** — The plugin reads the active Markdown note and, when sync is on, `.obsidian/app.json`.
-- **Node.js / Electron** — The plugin uses `fs`, `os`, `path`, and Electron `ipcRenderer` / `shell`. That is why `isDesktopOnly` is `true`.
+- **Files outside the vault** — The plugin writes temporary preview PDFs to the operating system temp folder (`os.tmpdir()`), reads them back for display, and deletes them when the preview closes. Printing may open the display PDF in the system PDF viewer. **Save this layout** writes the preview PDF to a path you choose, which may be outside the vault.
+- **Vault files** — The plugin reads the active Markdown note and, when sync is on, `app.json` in the vault config folder.
+- **Node.js / Electron** — The plugin uses `fs`, `os`, `path`, and Electron `ipcRenderer` / `shell` / save dialog. That is why `isDesktopOnly` is `true`.
+- **Bundled library** — N-up uses [pdf-lib](https://pdf-lib.js.org/) (MIT, Copyright 2019 Andrew Dillon). The library is vendored as `vendor/pdf-lib.min.js` and bundled into release `main.js`. The pdf-lib license is in `extensions/pdf-preview/vendor/LICENSE`.
 
 ## Privacy
 
@@ -93,7 +109,9 @@ Preview generation stays on your device. The plugin does not upload notes or PDF
 
 ## License
 
-[MIT](LICENSE)
+This plugin is [MIT](LICENSE) licensed.
+
+pdf-lib is MIT licensed. See `extensions/pdf-preview/vendor/LICENSE`.
 
 ## Development
 

@@ -31,7 +31,7 @@ const ROOT = path.resolve(__dirname, '..');
 const SRC = path.join(ROOT, 'extensions', 'pdf-preview');
 const DIST = path.join(ROOT, 'dist');
 const ENTRY = 'main.js';
-const EXTERNALS = new Set(['obsidian', 'electron', 'fs', 'os', 'path']);
+const EXTERNALS = new Set(['obsidian', 'electron', '@electron/remote', 'fs', 'os', 'path']);
 
 /** UTF-8 でファイル全文を読む */
 function read(file) {
@@ -54,9 +54,15 @@ function resolveRequest(fromFile, request) {
   return { type: 'local', id: resolved };
 }
 
+/** vendor 配下は第三者ライブラリなので、require の書き換え対象にしない */
+function isVendorModule(entryId) {
+  return entryId.replace(/\\/g, '/').startsWith('vendor/');
+}
+
 /**
  * エントリから依存を辿り、ローカル require を `__require` に書き換えたソースを集める。
  * 外部モジュールの require はそのまま残す。
+ * vendor のソースは縮小済みのため、文字列置換をかけずに埋め込む。
  */
 function collect(entryId, modules) {
   if (modules.has(entryId)) {
@@ -64,6 +70,11 @@ function collect(entryId, modules) {
   }
   const abs = path.join(SRC, entryId);
   const source = read(abs);
+  if (isVendorModule(entryId)) {
+    modules.set(entryId, source);
+    return;
+  }
+
   const deps = [];
   const rewritten = source.replace(
     /require\(\s*(['"])([^'"]+)\1\s*\)/g,

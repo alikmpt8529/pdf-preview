@@ -52,8 +52,8 @@ async function renderMermaid(containerEl) {
     if (typeof mermaid.init === 'function') {
       mermaid.init(undefined, nodes);
     }
-  } catch (error) {
-    console.warn('PDF Preview: Mermaid の追加レンダリングをスキップしました', error);
+  } catch (_error) {
+    // Mermaid の補完に失敗しても、本体が描いた図があればプレビューは続行する
   }
 }
 

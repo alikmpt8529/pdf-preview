@@ -38,7 +38,8 @@ function sleep(ms) {
 /** PDF バイト列からページ数を概算（/Type /Page を数える。失敗時は null） */
 function estimatePdfPageCount(pdfBuffer) {
   try {
-    const text = pdfBuffer.toString('latin1');
+    const bytes = Buffer.isBuffer(pdfBuffer) ? pdfBuffer : Buffer.from(pdfBuffer);
+    const text = bytes.toString('latin1');
     const matches = text.match(/\/Type\s*\/Page\b/g);
     return matches && matches.length > 0 ? matches.length : null;
   } catch (_error) {
@@ -79,7 +80,7 @@ function printToPdfViaObsidian(payload) {
   const electron = getElectron();
   if (!electron || !electron.ipcRenderer) {
     return Promise.reject(
-      new Error('Electron が利用できません。デスクトップ版 Obsidian で実行してください。')
+      new Error('Electron is unavailable. Use the desktop app.')
     );
   }
 
@@ -87,7 +88,7 @@ function printToPdfViaObsidian(payload) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       cleanup();
-      reject(new Error('PDF 生成がタイムアウトしました'));
+      reject(new Error('PDF generation timed out.'));
     }, PDF_READY_TIMEOUT_MS);
 
     const onDone = () => {

@@ -9,17 +9,57 @@
  * 関数:
  *   readObsidianPdfSettings / getEffectiveSettings … vault / 同期設定の読み取り
  *
- * 同期 ON のときは個別項目を無効化し、プレビューには app.json の値を使う。
+ * 同期 ON のときは用紙などの個別項目を無効化し、プレビューには app.json の値を使う。
+ * N-up は本体設定に無いため、同期 ON でもプラグイン側で操作できる。
  * 設定の保存先はプラグインの data.json。
+ *
+ * 設定ディレクトリは `.obsidian` 固定にせず `Vault.configDir` を使う。
+ * 見出しは HTML ではなく `Setting.setHeading()` で出す。
  */
 
-const { PluginSettingTab, Setting } = require('obsidian');
-const { PAGE_SIZE_OPTIONS, MARGIN_LABELS } = require('./constants.js');
+const { PluginSettingTab, Setting, normalizePath } = require('obsidian');
+const { PAGE_SIZE_OPTIONS, PAGES_PER_SHEET_OPTIONS, MARGIN_LABELS } = require('./constants.js');
+const { normalizePagesPerSheet } = require('./nup.js');
 
-/** vault の `.obsidian/app.json` から `pdfExportSettings` を読む */
+/** 数値設定を範囲内へ収める。不正値は既定値にする */
+function clampNumber(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, n));
+}
+
+/** N-up 設定を既定値と範囲で正規化する */
+function normalizeNupSettings(settings) {
+  return {
+    pagesPerSheet: normalizePagesPerSheet(settings.pagesPerSheet),
+    nupMarginMm: clampNumber(settings.nupMarginMm, 0, 30, 5),
+    nupGapMm: clampNumber(settings.nupGapMm, 0, 20, 3),
+    nupBorder: settings.nupBorder !== false,
+  };
+}
+
+/**
+ * スライダーの値表示。
+ * 1.13.1 以降は値が常に横に出るので `setDisplayFormat` を使い、
+ * それより前は `setDynamicTooltip` に落とす。
+ */
+function applySliderFormat(slider, formatter) {
+  if (typeof slider.setDisplayFormat === 'function') {
+    slider.setDisplayFormat(formatter);
+    return;
+  }
+  if (typeof slider.setDynamicTooltip === 'function') {
+    slider.setDynamicTooltip();
+  }
+}
+
+/** vault の設定フォルダにある `app.json` から `pdfExportSettings` を読む */
 async function readObsidianPdfSettings(app) {
   try {
-    const raw = await app.vault.adapter.read('.obsidian/app.json');
+    const configPath = normalizePath(`${app.vault.configDir}/app.json`);
+    const raw = await app.vault.adapter.read(configPath);
     const config = JSON.parse(raw);
     return config.pdfExportSettings || {};
   } catch (_error) {
@@ -32,8 +72,9 @@ async function readObsidianPdfSettings(app) {
  * `syncFromObsidian` が true のとき、app.json の pdfExportSettings で上書きする。
  */
 async function getEffectiveSettings(app, settings) {
+  const nup = normalizeNupSettings(settings);
   if (!settings.syncFromObsidian) {
-    return { ...settings };
+    return { ...settings, ...nup };
   }
 
   const obsidianSettings = await readObsidianPdfSettings(app);
@@ -45,6 +86,7 @@ async function getEffectiveSettings(app, settings) {
     includeName: obsidianSettings.includeName ?? settings.includeName,
     downscalePercent:
       obsidianSettings.downscalePercent ?? settings.downscalePercent,
+    ...nup,
   };
 }
 
@@ -52,8 +94,12 @@ async function getEffectiveSettings(app, settings) {
  * PdfPreviewSettingTab — 設定画面（Obsidian `PluginSettingTab` のサブクラス）
  *
  * 責務:
- *   - 「Obsidian 設定を同期」トグルと、用紙/余白/縮小率などの個別項目
- *   - 同期 ON のとき個別項目を無効化し、本体の pdfExportSettings を優先
+ *   - 「Sync with Obsidian」トグルと、用紙/余白/縮小率などの個別項目
+ *   - ページ分割（N-up）。同期 ON でも操作できる
+ *   - 同期 ON のとき用紙などの個別項目を無効化し、本体の pdfExportSettings を優先
+ *
+ * 一般項目は先頭に置き、見出しは付けない。
+ * N-up は 2 つ目のセクションなので `setHeading()` で区切る。
  *
  * 表示値の保存は `plugin.saveSettings()`、プレビュー時の実効値は
  * `getEffectiveSettings()` が組み立てる（本クラスは UI のみ）。
@@ -73,14 +119,13 @@ class PdfPreviewSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    containerEl.createEl('p', {
-      cls: 'setting-item-description',
-      text: 'プレビューは Obsidian 標準の printToPDF と同じ経路で生成します。',
-    });
-
     new Setting(containerEl)
-      .setName('Obsidian 設定を同期')
-      .setDesc('vault の pdfExportSettings をプレビューに反映する（推奨）')
+      .setName('Sync with Obsidian')
+      .setDesc(
+        this.plugin.settings.syncFromObsidian
+          ? 'Paper size and the other layout options follow Obsidian PDF export settings.'
+          : 'Use PDF export settings from this vault. Recommended.'
+      )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.syncFromObsidian).onChange(async (value) => {
           this.plugin.settings.syncFromObsidian = value;
@@ -89,16 +134,9 @@ class PdfPreviewSettingTab extends PluginSettingTab {
         })
       );
 
-    if (this.plugin.settings.syncFromObsidian) {
-      containerEl.createEl('p', {
-        cls: 'setting-item-description',
-        text: '同期 ON のときは Obsidian の「PDF にエクスポート」設定が優先されます。',
-      });
-    }
-
     new Setting(containerEl)
-      .setName('用紙サイズ')
-      .setDesc('Obsidian 標準と同じ候補')
+      .setName('Paper size')
+      .setDesc('Same choices as Obsidian PDF export.')
       .addDropdown((dropdown) =>
         dropdown
           .addOptions(PAGE_SIZE_OPTIONS)
@@ -111,8 +149,8 @@ class PdfPreviewSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('横向き')
-      .setDesc('横向きレイアウト')
+      .setName('Landscape')
+      .setDesc('Preview in landscape orientation.')
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.settings.landscape)
@@ -124,8 +162,8 @@ class PdfPreviewSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('余白')
-      .setDesc('Obsidian 標準: 0=標準 / 2=最小 / 1=なし（printToPDF marginsType）')
+      .setName('Margin')
+      .setDesc('Same choices as Obsidian PDF export.')
       .addDropdown((dropdown) =>
         dropdown
           .addOptions(MARGIN_LABELS)
@@ -138,8 +176,8 @@ class PdfPreviewSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('ファイル名を表示')
-      .setDesc('1ページ目の先頭にノート名を h1 で表示する')
+      .setName('Show file name')
+      .setDesc('Show the note name as a heading on the first page.')
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.settings.includeName)
@@ -151,24 +189,80 @@ class PdfPreviewSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('縮小率')
-      .setDesc('Obsidian 標準の縮小率（10〜100%、printToPDF の scale）')
-      .addSlider((slider) =>
+      .setName('Scale')
+      .setDesc('Same downscale percent as Obsidian PDF export, from 10 to 100.')
+      .addSlider((slider) => {
         slider
           .setLimits(10, 100, 1)
           .setValue(this.plugin.settings.downscalePercent)
-          .setDynamicTooltip()
           .setDisabled(this.plugin.settings.syncFromObsidian)
           .onChange(async (value) => {
             this.plugin.settings.downscalePercent = value;
             await this.plugin.saveSettings();
+          });
+        applySliderFormat(slider, (value) => `${value}%`);
+      });
+
+    new Setting(containerEl).setName('Page imposition').setHeading();
+
+    new Setting(containerEl)
+      .setName('Pages per sheet')
+      .setDesc('Place 1, 2, or 4 pages on one sheet. Available even when sync is on.')
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOptions(PAGES_PER_SHEET_OPTIONS)
+          .setValue(String(normalizePagesPerSheet(this.plugin.settings.pagesPerSheet)))
+          .onChange(async (value) => {
+            this.plugin.settings.pagesPerSheet = normalizePagesPerSheet(value);
+            await this.plugin.saveSettings();
           })
       );
+
+    new Setting(containerEl)
+      .setName('Show borders')
+      .setDesc('Draw a thin line around each imposed page.')
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.nupBorder !== false)
+          .onChange(async (value) => {
+            this.plugin.settings.nupBorder = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName('Outer margin')
+      .setDesc('Sheet margin in millimeters. Default is 5.')
+      .addSlider((slider) => {
+        slider
+          .setLimits(0, 20, 1)
+          .setValue(clampNumber(this.plugin.settings.nupMarginMm, 0, 20, 5))
+          .onChange(async (value) => {
+            this.plugin.settings.nupMarginMm = value;
+            await this.plugin.saveSettings();
+          });
+        applySliderFormat(slider, (value) => `${value} mm`);
+      });
+
+    new Setting(containerEl)
+      .setName('Page gap')
+      .setDesc('Gap between imposed pages in millimeters. Default is 3.')
+      .addSlider((slider) => {
+        slider
+          .setLimits(0, 10, 1)
+          .setValue(clampNumber(this.plugin.settings.nupGapMm, 0, 10, 3))
+          .onChange(async (value) => {
+            this.plugin.settings.nupGapMm = value;
+            await this.plugin.saveSettings();
+          });
+        applySliderFormat(slider, (value) => `${value} mm`);
+      });
   }
 }
 
 module.exports = {
   readObsidianPdfSettings,
   getEffectiveSettings,
+  normalizeNupSettings,
   PdfPreviewSettingTab,
 };

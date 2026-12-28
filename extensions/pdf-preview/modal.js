@@ -7,7 +7,10 @@
  *   PdfPreviewModal … プレビュー UI と PDF 生成フローを担当する Modal サブクラス
  *
  * 一時 PDF は OS の temp に書き、モーダルを閉じたときに削除する。
+ * 印刷と「Save this layout」は、面付け後の表示用 PDF を使う。
  * 印刷は、その一時ファイルを OS の PDF ビューアで開いて行う。
+ *
+ * タイトルは Modal.setTitle() を使い、閉じる操作は標準の閉じるボタンに任せる。
  */
 
 const fs = require('fs');
@@ -25,19 +28,50 @@ const {
   executeObsidianExportPdf,
 } = require('./print-to-pdf.js');
 const { waitForImages, renderMermaid } = require('./render.js');
+const {
+  imposePdf,
+  normalizePagesPerSheet,
+  countPhysicalPages,
+  countPdfPages,
+} = require('./nup.js');
+const { normalizeNupSettings } = require('./settings.js');
+
+/** Electron の保存ダイアログを返す。使えない環境では null */
+function getSaveDialog() {
+  const electron = getElectron();
+  if (!electron) {
+    return null;
+  }
+  if (electron.remote && electron.remote.dialog) {
+    return electron.remote.dialog;
+  }
+  try {
+    const remote = require('@electron/remote');
+    if (remote && remote.dialog) {
+      return remote.dialog;
+    }
+  } catch (_error) {
+    // Obsidian が remote を出さない版では次の候補へ進む
+  }
+  if (electron.dialog && typeof electron.dialog.showSaveDialog === 'function') {
+    return electron.dialog;
+  }
+  return null;
+}
 
 /**
  * PdfPreviewModal — プレビュー UI（Obsidian `Modal` のサブクラス）
  *
  * 責務:
- *   - ヘッダー（メタ情報・再生成 / 書き出し / 印刷 / 閉じる）
+ *   - メタ情報と再生成 / 保存 / 書き出し / 印刷
  *   - body 直下に `.print > .markdown-preview-view` を構築（標準 print と同じ骨格）
- *   - MarkdownRenderer → Mermaid/画像待ち → printToPDF → iframe 表示
+ *   - MarkdownRenderer → Mermaid/画像待ち → printToPDF → 必要なら N-up → iframe 表示
  *   - 一時 PDF / object URL のライフサイクル（onClose で破棄）
  *
  * 依存:
  *   - print-to-pdf.js … IPC と payload 組み立て
  *   - render.js … Mermaid / 画像
+ *   - nup.js … 2-up / 4-up の面付け
  */
 class PdfPreviewModal extends Modal {
   /**
@@ -54,57 +88,94 @@ class PdfPreviewModal extends Modal {
     this.component = new Component();
     this.metaEl = null;
     this.canvasEl = null;
+    this.actionButtons = [];
     this.tempPdfPath = null;
+    this.sourcePdfPath = null;
     this.objectUrl = null;
+    this.logicalPageCount = null;
+    this.nupFailed = false;
     this.savedBodyClassName = null;
     this.printRootEl = null;
+    this.generating = false;
   }
 
   /** ヘッダーを描き、すぐにプレビュー生成を始める */
   onOpen() {
     const { contentEl, modalEl } = this;
     modalEl.addClass('pdf-preview-preview-modal');
+    this.setTitle('PDF preview');
     contentEl.empty();
     this.renderChrome(contentEl);
     this.renderPreview(contentEl);
   }
 
-  /** タイトル、メタ、再生成 / 書き出し / 印刷 / 閉じるを描く */
+  /** メタ行と、再生成 / 保存 / 書き出し / 印刷を描く */
   renderChrome(containerEl) {
-    const header = containerEl.createDiv({ cls: 'pdf-preview-preview-header' });
-    const left = header.createDiv();
-    left.createDiv({
-      cls: 'pdf-preview-preview-title',
-      text: 'PDF 出力プレビュー',
-    });
-    this.metaEl = left.createDiv({
+    const toolbar = containerEl.createDiv({ cls: 'pdf-preview-preview-toolbar' });
+    this.metaEl = toolbar.createDiv({
       cls: 'pdf-preview-preview-meta',
       text: this.buildMetaText(null),
     });
 
-    const actions = header.createDiv({ cls: 'pdf-preview-preview-actions' });
-    actions
-      .createEl('button', { text: '再生成' })
-      .addEventListener('click', () => this.renderPreview(containerEl));
-    actions
-      .createEl('button', { text: 'PDF を書き出し' })
-      .addEventListener('click', () => this.exportPdf());
-    actions
-      .createEl('button', { text: '印刷' })
-      .addEventListener('click', () => this.printPreview());
-    actions.createEl('button', { text: '閉じる' }).addEventListener('click', () => this.close());
+    const actions = toolbar.createDiv({ cls: 'pdf-preview-preview-actions' });
+    this.actionButtons = [];
+
+    const regenerateBtn = actions.createEl('button', { text: 'Regenerate' });
+    regenerateBtn.addEventListener('click', () => this.renderPreview(containerEl));
+    this.actionButtons.push(regenerateBtn);
+
+    const saveBtn = actions.createEl('button', { text: 'Save this layout' });
+    saveBtn.addEventListener('click', () => this.saveImposedPdf());
+    this.actionButtons.push(saveBtn);
+
+    const exportBtn = actions.createEl('button', {
+      text: 'Export PDF',
+      cls: 'mod-cta',
+    });
+    exportBtn.addEventListener('click', () => this.exportPdf());
+    this.actionButtons.push(exportBtn);
+
+    const printBtn = actions.createEl('button', { text: 'Print' });
+    printBtn.addEventListener('click', () => this.printPreview());
+    this.actionButtons.push(printBtn);
   }
 
-  /** ヘッダーのメタ行（ノート名 / 用紙 / 向き / ページ数）を組み立てる */
+  /** 生成中は操作ボタンを押せなくする */
+  setActionsEnabled(enabled) {
+    for (const button of this.actionButtons) {
+      button.disabled = !enabled;
+    }
+  }
+
+  /** 再生成時に、現在の N-up 設定を読み直す */
+  refreshNupSettings() {
+    Object.assign(this.settings, normalizeNupSettings(this.plugin.settings));
+  }
+
+  /** ヘッダーのメタ行（ノート名 / 用紙 / 向き / N-up / 枚数）を組み立てる */
   buildMetaText(pageCount) {
-    const pages =
-      typeof pageCount === 'number' ? `${pageCount}ページ` : '生成中…';
-    return `${this.file.basename} / ${this.settings.pageSize} / ${
-      this.settings.landscape ? '横向き' : '縦向き'
-    } / ${pages}（printToPDF）`;
+    const nup = normalizePagesPerSheet(this.settings.pagesPerSheet);
+    const orientation = this.settings.landscape ? 'Landscape' : 'Portrait';
+    if (typeof pageCount !== 'number') {
+      return `${this.file.basename} / ${this.settings.pageSize} / ${orientation} / Generating…`;
+    }
+
+    const nupLabel = this.nupFailed ? '1-up (imposition failed)' : `${nup}-up`;
+    const physicalOrientation =
+      !this.nupFailed && nup === 2
+        ? this.settings.landscape
+          ? ' / sheet is portrait'
+          : ' / sheet is landscape'
+        : '';
+    const logical =
+      typeof this.logicalPageCount === 'number' && nup !== 1 && !this.nupFailed
+        ? ` (${this.logicalPageCount} logical pages)`
+        : '';
+    const sheetWord = pageCount === 1 ? 'sheet' : 'sheets';
+    return `${this.file.basename} / ${this.settings.pageSize} / ${orientation} / ${nupLabel}${physicalOrientation} / ${pageCount} ${sheetWord}${logical}`;
   }
 
-  /** 生成後のページ数をメタ行へ反映する */
+  /** 生成後の物理ページ数をメタ行へ反映する */
   updatePageMeta(pageCount) {
     if (this.metaEl) {
       this.metaEl.setText(this.buildMetaText(pageCount));
@@ -161,25 +232,48 @@ class PdfPreviewModal extends Modal {
     }
   }
 
-  /** blob URL と OS temp のプレビュー PDF を削除する */
+  /** 指定パスの一時ファイルを削除する。失敗は無視する */
+  unlinkTempFile(filePath) {
+    if (!filePath) {
+      return;
+    }
+    try {
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    } catch (_error) {
+      // 一時ファイル削除失敗は無視
+    }
+  }
+
+  /** blob URL と OS temp のソース PDF / 表示用 PDF を削除する */
   cleanupTempPdf() {
     this.revokeObjectUrl();
-    if (this.tempPdfPath) {
-      try {
-        if (fs.existsSync(this.tempPdfPath)) {
-          fs.unlinkSync(this.tempPdfPath);
-        }
-      } catch (_error) {
-        // 一時ファイル削除失敗は無視
-      }
-      this.tempPdfPath = null;
+    this.unlinkTempFile(this.tempPdfPath);
+    if (this.sourcePdfPath && this.sourcePdfPath !== this.tempPdfPath) {
+      this.unlinkTempFile(this.sourcePdfPath);
     }
+    this.tempPdfPath = null;
+    this.sourcePdfPath = null;
+  }
+
+  /** 一時 PDF 用のパスを作る */
+  makeTempPdfPath(kind) {
+    return path.join(
+      os.tmpdir(),
+      `obsidian-pdf-preview-${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`
+    );
   }
 
   /**
    * Markdown を Obsidian 標準と同じ `.print` に描画し、printToPDF で PDF 化して表示する。
    */
   async renderPreview(containerEl) {
+    if (this.generating) {
+      return;
+    }
+    this.generating = true;
+    this.setActionsEnabled(false);
     this.cleanupTempPdf();
     this.detachPrintSource();
 
@@ -192,9 +286,12 @@ class PdfPreviewModal extends Modal {
     this.canvasEl = canvas;
     canvas.createDiv({
       cls: 'pdf-preview-preview-empty',
-      text: 'Obsidian 標準と同じ printToPDF で生成しています…',
+      text: 'Generating a PDF with the same print-to-PDF path as Obsidian…',
     });
     this.updatePageMeta(null);
+    this.refreshNupSettings();
+    this.nupFailed = false;
+    this.logicalPageCount = null;
 
     try {
       const { bodyWrapper } = this.createPrintSource();
@@ -213,35 +310,56 @@ class PdfPreviewModal extends Modal {
       await sleep(PRINT_SETTLE_MS);
 
       if (!bodyWrapper.textContent || !bodyWrapper.textContent.trim()) {
-        throw new Error('印刷用コンテンツが空です（Markdown の描画に失敗した可能性）');
+        throw new Error('The print source is empty. Markdown rendering may have failed.');
       }
 
-      const tmpPath = path.join(
-        os.tmpdir(),
-        `obsidian-pdf-preview-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`
-      );
-      const payload = buildPrintToPdfPayload(this.settings, tmpPath);
+      const sourcePath = this.makeTempPdfPath('src');
+      const payload = buildPrintToPdfPayload(this.settings, sourcePath);
       await printToPdfViaObsidian(payload);
+      this.sourcePdfPath = sourcePath;
 
       // print DOM は PDF 生成後に外す（画面に残さない）
       this.detachPrintSource();
 
-      if (!fs.existsSync(tmpPath)) {
-        throw new Error('PDF ファイルが生成されませんでした');
+      if (!fs.existsSync(sourcePath)) {
+        throw new Error('The PDF file was not created.');
+      }
+      const sourceBytes = fs.readFileSync(sourcePath);
+      this.logicalPageCount =
+        estimatePdfPageCount(sourceBytes) || (await countPdfPages(sourceBytes));
+
+      let displayBytes = sourceBytes;
+      const pagesPerSheet = normalizePagesPerSheet(this.settings.pagesPerSheet);
+      if (pagesPerSheet !== 1) {
+        try {
+          displayBytes = await imposePdf(sourceBytes, this.settings);
+        } catch (imposeError) {
+          this.nupFailed = true;
+          displayBytes = sourceBytes;
+          new Notice(`Imposition failed, so the preview is 1-up: ${imposeError.message}`);
+        }
       }
 
-      this.tempPdfPath = tmpPath;
-      const pdfBuffer = fs.readFileSync(tmpPath);
-      const pageCount = estimatePdfPageCount(pdfBuffer);
+      let displayPath = sourcePath;
+      if (displayBytes !== sourceBytes) {
+        displayPath = this.makeTempPdfPath('nup');
+        fs.writeFileSync(displayPath, displayBytes);
+      }
+
+      this.tempPdfPath = displayPath;
+      const pageCount =
+        estimatePdfPageCount(displayBytes) ||
+        (await countPdfPages(displayBytes)) ||
+        countPhysicalPages(this.logicalPageCount, this.nupFailed ? 1 : pagesPerSheet);
       this.objectUrl = URL.createObjectURL(
-        new Blob([pdfBuffer], { type: 'application/pdf' })
+        new Blob([displayBytes], { type: 'application/pdf' })
       );
 
       canvas.empty();
       const frame = canvas.createEl('iframe', {
         cls: 'pdf-preview-pdf-frame',
         attr: {
-          title: 'PDF Preview',
+          title: 'PDF preview',
           src: this.objectUrl,
         },
       });
@@ -250,18 +368,65 @@ class PdfPreviewModal extends Modal {
       this.updatePageMeta(pageCount);
     } catch (error) {
       this.detachPrintSource();
+      this.cleanupTempPdf();
       canvas.empty();
       canvas.createDiv({
         cls: 'pdf-preview-preview-empty',
-        text: `プレビュー生成に失敗しました: ${error.message}`,
+        text: `Could not generate the preview: ${error.message}`,
       });
       this.updatePageMeta(null);
       if (this.metaEl) {
-        this.metaEl.setText(
-          `${this.file.basename} / エラー（デスクトップ版 Obsidian が必要です）`
-        );
+        this.metaEl.setText(`${this.file.basename} / Preview failed`);
       }
+    } finally {
+      this.generating = false;
+      this.setActionsEnabled(true);
     }
+  }
+
+  /** 表示中の PDF（面付け後）を利用者が選んだ場所へ保存する */
+  async saveImposedPdf() {
+    if (!this.tempPdfPath || !fs.existsSync(this.tempPdfPath)) {
+      new Notice('No PDF is ready to save. Generate the preview first.');
+      return;
+    }
+
+    const defaultName = `${this.file.basename}.pdf`;
+    const dialog = getSaveDialog();
+
+    try {
+      if (dialog && typeof dialog.showSaveDialog === 'function') {
+        const result = await dialog.showSaveDialog({
+          title: 'Save this layout',
+          defaultPath: defaultName,
+          filters: [{ name: 'PDF', extensions: ['pdf'] }],
+        });
+        if (!result || result.canceled || !result.filePath) {
+          return;
+        }
+        fs.copyFileSync(this.tempPdfPath, result.filePath);
+        new Notice('Saved the PDF.');
+        return;
+      }
+    } catch (error) {
+      new Notice(`Could not save the PDF: ${error.message}`);
+      return;
+    }
+
+    if (this.objectUrl) {
+      const link = document.body.createEl('a', {
+        attr: {
+          href: this.objectUrl,
+          download: defaultName,
+        },
+      });
+      link.click();
+      link.remove();
+      new Notice('Started downloading the PDF.');
+      return;
+    }
+
+    new Notice('Could not open the save dialog.');
   }
 
   /** Obsidian 標準の PDF 書き出しコマンドを実行 */
@@ -269,13 +434,13 @@ class PdfPreviewModal extends Modal {
     const found = EXPORT_COMMAND_IDS.some((id) => this.app.commands.findCommand(id));
     if (!found) {
       new Notice(
-        'PDF 書き出しコマンドが見つかりません。Obsidian 標準の「PDF にエクスポート」を使ってください。'
+        'Could not find the PDF export command. Use Export to PDF from Obsidian instead.'
       );
       return;
     }
     this.close();
     await executeObsidianExportPdf(this.app, {
-      noticeOnSuccess: 'Obsidian の PDF 書き出しを実行しました',
+      noticeOnSuccess: 'Opened the Obsidian PDF export dialog.',
     });
   }
 
@@ -285,7 +450,7 @@ class PdfPreviewModal extends Modal {
    */
   printPreview() {
     if (!this.tempPdfPath || !fs.existsSync(this.tempPdfPath)) {
-      new Notice('印刷できる PDF がありません。先にプレビューを生成してください。');
+      new Notice('No PDF is ready to print. Generate the preview first.');
       return;
     }
 
@@ -293,7 +458,7 @@ class PdfPreviewModal extends Modal {
     try {
       if (electron && electron.shell && typeof electron.shell.openPath === 'function') {
         electron.shell.openPath(this.tempPdfPath);
-        new Notice('生成 PDF を開きました。そこから印刷できます。');
+        new Notice('Opened the generated PDF. Print it from that viewer.');
         return;
       }
     } catch (_error) {
@@ -305,7 +470,7 @@ class PdfPreviewModal extends Modal {
       return;
     }
 
-    new Notice('印刷用の PDF を開けませんでした');
+    new Notice('Could not open the PDF for printing.');
   }
 
   /** 印刷ソース、一時 PDF、MarkdownRenderer 用 Component を破棄する */
@@ -315,6 +480,7 @@ class PdfPreviewModal extends Modal {
     this.component.unload();
     this.contentEl.empty();
     this.canvasEl = null;
+    this.actionButtons = [];
     if (this.plugin && this.plugin.previewModal === this) {
       this.plugin.previewModal = null;
     }

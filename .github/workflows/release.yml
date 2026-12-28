@@ -45,9 +45,13 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           tag="${GITHUB_REF#refs/tags/}"
+          mkdir -p dist/pdf-preview
+          cp dist/main.js dist/manifest.json dist/styles.css dist/pdf-preview/
+          (cd dist && zip -r pdf-preview.zip pdf-preview)
           gh release create "$tag" \
             --title="$tag" \
             --draft \
             dist/main.js \
             dist/manifest.json \
-            dist/styles.css
+            dist/styles.css \
+            dist/pdf-preview.zip

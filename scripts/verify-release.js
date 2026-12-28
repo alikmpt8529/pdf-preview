@@ -19,6 +19,9 @@
  *   - id / version / description / isDesktopOnly
  *   - versions.json が現在版と minAppVersion を対応付けていること
  *   - README に vault 外アクセス・ネットワーク・テレメトリの開示があること
+ *   - コマンド ID にプラグイン ID を含めていないこと
+ *   - 設定見出しに setHeading を使っていること
+ *   - 設定フォルダを `.obsidian` 固定で読んでいないこと
  *   - dist/main.js に相対 require が残っていないこと
  */
 
@@ -78,9 +81,55 @@ if (versions[manifest.version] !== manifest.minAppVersion) {
 
 // --- README の開示文 ---
 const readme = read('README.md');
-for (const needle of ['Files outside the vault', 'does not make network requests', 'does not collect telemetry']) {
+for (const needle of [
+  'Files outside the vault',
+  'does not make network requests',
+  'does not collect telemetry',
+  'pdf-lib',
+]) {
   if (!readme.includes(needle)) {
     errors.push(`README.md is missing disclosure text: ${needle}`);
+  }
+}
+
+// --- プラグインガイドライン ---
+const mainSource = read('extensions/pdf-preview/main.js');
+const commandIds = [...mainSource.matchAll(/id:\s*'([^']+)'/g)].map((match) => match[1]);
+if (!commandIds.length) {
+  errors.push('main.js does not declare command IDs');
+}
+for (const commandId of commandIds) {
+  if (commandId.includes(manifest.id)) {
+    errors.push(`command ID must not include the plugin ID: ${commandId}`);
+  }
+}
+
+const settingsSource = read('extensions/pdf-preview/settings.js');
+if (!settingsSource.includes('.setHeading()')) {
+  errors.push('settings.js must use Setting.setHeading() for section headings');
+}
+if (settingsSource.includes(".obsidian/app.json") || settingsSource.includes("'.obsidian/")) {
+  errors.push('settings.js must read the config folder through Vault.configDir');
+}
+if (!settingsSource.includes('configDir')) {
+  errors.push('settings.js must use Vault.configDir');
+}
+
+const pluginSources = [
+  'extensions/pdf-preview/main.js',
+  'extensions/pdf-preview/modal.js',
+  'extensions/pdf-preview/settings.js',
+  'extensions/pdf-preview/render.js',
+  'extensions/pdf-preview/print-to-pdf.js',
+  'extensions/pdf-preview/nup.js',
+];
+for (const rel of pluginSources) {
+  const source = read(rel);
+  if (/console\.(log|debug|info|warn)\(/.test(source)) {
+    errors.push(`${rel} contains unnecessary console logging`);
+  }
+  if (/\.style\.[A-Za-z]/.test(source)) {
+    errors.push(`${rel} assigns styles from JavaScript`);
   }
 }
 
@@ -91,6 +140,12 @@ if (!exists('dist/main.js')) {
   const bundled = read('dist/main.js');
   if (/require\(\s*['"]\.\//.test(bundled)) {
     errors.push('dist/main.js still contains relative require()');
+  }
+}
+
+for (const rel of ['dist/manifest.json', 'dist/styles.css']) {
+  if (!exists(rel)) {
+    errors.push(`${rel} is missing. Run node scripts/build-plugin.js`);
   }
 }
 
