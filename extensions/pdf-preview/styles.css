@@ -54,7 +54,16 @@
   justify-content: flex-end;
 }
 
-.pdf-preview-preview-actions button:disabled {
+.pdf-preview-nup-control {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.pdf-preview-preview-actions button:disabled,
+.pdf-preview-preview-actions select:disabled {
   opacity: var(--disabled-opacity, 0.5);
   cursor: default;
 }

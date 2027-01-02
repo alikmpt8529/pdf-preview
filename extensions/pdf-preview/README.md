@@ -10,6 +10,7 @@ Preview the current Markdown note as PDF before export, using the same print-to-
 |------|------|
 | `main.js` | プラグイン本体。設定・リボン・コマンドを登録し、プレビューを開く |
 | `constants.js` | 既定値、用紙・余白ラベル、コマンド ID、タイムアウト |
+| `i18n.js` | 表示言語の切り替えと、英語・日本語の文言 |
 | `print-to-pdf.js` | Electron の print-to-pdf IPC と、本体の PDF 書き出しコマンド |
 | `settings.js` | 設定画面と、Obsidian の pdfExportSettings を反映した実効設定。設定フォルダは `Vault.configDir` |
 | `render.js` | printToPDF 前の画像待ちと Mermaid 補完 |

@@ -18,7 +18,8 @@
  */
 
 const { PluginSettingTab, Setting, normalizePath } = require('obsidian');
-const { PAGE_SIZE_OPTIONS, PAGES_PER_SHEET_OPTIONS, MARGIN_LABELS } = require('./constants.js');
+const { PAGE_SIZE_OPTIONS, PAGES_PER_SHEET_CHOICES, MARGIN_LABEL_KEYS } = require('./constants.js');
+const { normalizeLanguage, getLanguageOptions, t } = require('./i18n.js');
 const { normalizePagesPerSheet } = require('./nup.js');
 
 /** 数値設定を範囲内へ収める。不正値は既定値にする */
@@ -120,11 +121,26 @@ class PdfPreviewSettingTab extends PluginSettingTab {
     containerEl.empty();
 
     new Setting(containerEl)
-      .setName('Sync with Obsidian')
+      .setName(t('language'))
+      .setDesc(t('languageDesc'))
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOptions(getLanguageOptions())
+          .setValue(normalizeLanguage(this.plugin.settings.language))
+          .onChange(async (value) => {
+            this.plugin.settings.language = normalizeLanguage(value);
+            this.plugin.applyLanguage();
+            this.display();
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName(t('sync'))
       .setDesc(
         this.plugin.settings.syncFromObsidian
-          ? 'Paper size and the other layout options follow Obsidian PDF export settings.'
-          : 'Use PDF export settings from this vault. Recommended.'
+          ? t('syncOnDesc')
+          : t('syncOffDesc')
       )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.syncFromObsidian).onChange(async (value) => {
@@ -135,8 +151,8 @@ class PdfPreviewSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Paper size')
-      .setDesc('Same choices as Obsidian PDF export.')
+      .setName(t('paperSize'))
+      .setDesc(t('sameChoices'))
       .addDropdown((dropdown) =>
         dropdown
           .addOptions(PAGE_SIZE_OPTIONS)
@@ -149,8 +165,8 @@ class PdfPreviewSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Landscape')
-      .setDesc('Preview in landscape orientation.')
+      .setName(t('landscape'))
+      .setDesc(t('landscapeDesc'))
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.settings.landscape)
@@ -162,22 +178,24 @@ class PdfPreviewSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Margin')
-      .setDesc('Same choices as Obsidian PDF export.')
-      .addDropdown((dropdown) =>
-        dropdown
-          .addOptions(MARGIN_LABELS)
+      .setName(t('margin'))
+      .setDesc(t('sameChoices'))
+      .addDropdown((dropdown) => {
+        for (const [value, key] of MARGIN_LABEL_KEYS) {
+          dropdown.addOption(value, t(key));
+        }
+        return dropdown
           .setValue(this.plugin.settings.margin)
           .setDisabled(this.plugin.settings.syncFromObsidian)
           .onChange(async (value) => {
             this.plugin.settings.margin = value;
             await this.plugin.saveSettings();
-          })
-      );
+          });
+      });
 
     new Setting(containerEl)
-      .setName('Show file name')
-      .setDesc('Show the note name as a heading on the first page.')
+      .setName(t('showFileName'))
+      .setDesc(t('showFileNameDesc'))
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.settings.includeName)
@@ -189,8 +207,8 @@ class PdfPreviewSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Scale')
-      .setDesc('Same downscale percent as Obsidian PDF export, from 10 to 100.')
+      .setName(t('scale'))
+      .setDesc(t('scaleDesc'))
       .addSlider((slider) => {
         slider
           .setLimits(10, 100, 1)
@@ -203,14 +221,16 @@ class PdfPreviewSettingTab extends PluginSettingTab {
         applySliderFormat(slider, (value) => `${value}%`);
       });
 
-    new Setting(containerEl).setName('Page imposition').setHeading();
+    new Setting(containerEl).setName(t('imposition')).setHeading();
 
     new Setting(containerEl)
-      .setName('Pages per sheet')
-      .setDesc('Place 1, 2, or 4 pages on one sheet. Available even when sync is on.')
+      .setName(t('pagesPerSheet'))
+      .setDesc(t('pagesPerSheetDesc'))
       .addDropdown((dropdown) =>
         dropdown
-          .addOptions(PAGES_PER_SHEET_OPTIONS)
+          .addOptions(
+            Object.fromEntries(PAGES_PER_SHEET_CHOICES.map((n) => [n, t('pageOption', n)]))
+          )
           .setValue(String(normalizePagesPerSheet(this.plugin.settings.pagesPerSheet)))
           .onChange(async (value) => {
             this.plugin.settings.pagesPerSheet = normalizePagesPerSheet(value);
@@ -219,8 +239,8 @@ class PdfPreviewSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Show borders')
-      .setDesc('Draw a thin line around each imposed page.')
+      .setName(t('showBorders'))
+      .setDesc(t('showBordersDesc'))
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.settings.nupBorder !== false)
@@ -231,8 +251,8 @@ class PdfPreviewSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Outer margin')
-      .setDesc('Sheet margin in millimeters. Default is 5.')
+      .setName(t('outerMargin'))
+      .setDesc(t('outerMarginDesc'))
       .addSlider((slider) => {
         slider
           .setLimits(0, 20, 1)
@@ -245,8 +265,8 @@ class PdfPreviewSettingTab extends PluginSettingTab {
       });
 
     new Setting(containerEl)
-      .setName('Page gap')
-      .setDesc('Gap between imposed pages in millimeters. Default is 3.')
+      .setName(t('pageGap'))
+      .setDesc(t('pageGapDesc'))
       .addSlider((slider) => {
         slider
           .setLimits(0, 10, 1)

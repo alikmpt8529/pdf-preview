@@ -11,6 +11,8 @@
  * Community 配布では scripts/build-plugin.js がこのファイルも main.js に含める。
  */
 
+const { t } = require('./i18n.js');
+
 const MM_TO_PT = 72 / 25.4;
 const DEFAULT_MARGIN_MM = 5;
 const DEFAULT_GAP_MM = 3;
@@ -143,7 +145,7 @@ async function imposePdf(sourceBytes, options = {}) {
   const sourceDoc = await PDFDocument.load(sourceBytes);
   const sourcePages = sourceDoc.getPages();
   if (!sourcePages.length) {
-    throw new Error('There are no pages to impose.');
+    throw new Error(t('noPages'));
   }
 
   const outputDoc = await PDFDocument.create();

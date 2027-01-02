@@ -11,6 +11,7 @@
  */
 
 const { Notice } = require('obsidian');
+const { t } = require('./i18n.js');
 const {
   EXPORT_COMMAND_IDS,
   PDF_READY_TIMEOUT_MS,
@@ -80,7 +81,7 @@ function printToPdfViaObsidian(payload) {
   const electron = getElectron();
   if (!electron || !electron.ipcRenderer) {
     return Promise.reject(
-      new Error('Electron is unavailable. Use the desktop app.')
+      new Error(t('electronUnavailable'))
     );
   }
 
@@ -88,7 +89,7 @@ function printToPdfViaObsidian(payload) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       cleanup();
-      reject(new Error('PDF generation timed out.'));
+      reject(new Error(t('timeout')));
     }, PDF_READY_TIMEOUT_MS);
 
     const onDone = () => {

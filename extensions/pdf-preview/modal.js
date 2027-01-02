@@ -18,7 +18,8 @@ const os = require('os');
 const path = require('path');
 const { Modal, MarkdownRenderer, Component, Notice } = require('obsidian');
 
-const { EXPORT_COMMAND_IDS, PRINT_SOURCE_CLASS, PRINT_SETTLE_MS } = require('./constants.js');
+const { t } = require('./i18n.js');
+const { EXPORT_COMMAND_IDS, PAGES_PER_SHEET_CHOICES, PRINT_SOURCE_CLASS, PRINT_SETTLE_MS } = require('./constants.js');
 const {
   getElectron,
   sleep,
@@ -97,13 +98,16 @@ class PdfPreviewModal extends Modal {
     this.savedBodyClassName = null;
     this.printRootEl = null;
     this.generating = false;
+    this.nupSelectEl = null;
+    this.sourceBytes = null;
+    this.closed = false;
   }
 
   /** ヘッダーを描き、すぐにプレビュー生成を始める */
   onOpen() {
     const { contentEl, modalEl } = this;
     modalEl.addClass('pdf-preview-preview-modal');
-    this.setTitle('PDF preview');
+    this.setTitle(t('title'));
     contentEl.empty();
     this.renderChrome(contentEl);
     this.renderPreview(contentEl);
@@ -120,22 +124,34 @@ class PdfPreviewModal extends Modal {
     const actions = toolbar.createDiv({ cls: 'pdf-preview-preview-actions' });
     this.actionButtons = [];
 
-    const regenerateBtn = actions.createEl('button', { text: 'Regenerate' });
+    const nupLabel = actions.createEl('label', { cls: 'pdf-preview-nup-control' });
+    nupLabel.createSpan({ text: t('pagesPerSheet') });
+    this.nupSelectEl = nupLabel.createEl('select', { cls: 'dropdown' });
+    for (const n of PAGES_PER_SHEET_CHOICES) {
+      this.nupSelectEl.createEl('option', { value: String(n), text: t('pageOption', n) });
+    }
+    this.nupSelectEl.value = String(normalizePagesPerSheet(this.settings.pagesPerSheet));
+    this.nupSelectEl.addEventListener('change', () =>
+      this.changePagesPerSheet(this.nupSelectEl.value, containerEl)
+    );
+    this.actionButtons.push(this.nupSelectEl);
+
+    const regenerateBtn = actions.createEl('button', { text: t('regenerate') });
     regenerateBtn.addEventListener('click', () => this.renderPreview(containerEl));
     this.actionButtons.push(regenerateBtn);
 
-    const saveBtn = actions.createEl('button', { text: 'Save this layout' });
+    const saveBtn = actions.createEl('button', { text: t('saveLayout') });
     saveBtn.addEventListener('click', () => this.saveImposedPdf());
     this.actionButtons.push(saveBtn);
 
     const exportBtn = actions.createEl('button', {
-      text: 'Export PDF',
+      text: t('commandExport'),
       cls: 'mod-cta',
     });
     exportBtn.addEventListener('click', () => this.exportPdf());
     this.actionButtons.push(exportBtn);
 
-    const printBtn = actions.createEl('button', { text: 'Print' });
+    const printBtn = actions.createEl('button', { text: t('print') });
     printBtn.addEventListener('click', () => this.printPreview());
     this.actionButtons.push(printBtn);
   }
@@ -150,29 +166,69 @@ class PdfPreviewModal extends Modal {
   /** 再生成時に、現在の N-up 設定を読み直す */
   refreshNupSettings() {
     Object.assign(this.settings, normalizeNupSettings(this.plugin.settings));
+    if (this.nupSelectEl) {
+      this.nupSelectEl.value = String(this.settings.pagesPerSheet);
+    }
+  }
+
+  /**
+   * プレビュー画面で選んだページ数を設定として保存し、表示を切り替える。
+   * ソース PDF があれば面付けだけやり直し、無ければ最初から生成する。
+   */
+  async changePagesPerSheet(value, containerEl) {
+    if (this.generating) {
+      return;
+    }
+    this.plugin.settings.pagesPerSheet = normalizePagesPerSheet(value);
+    this.refreshNupSettings();
+    const saving = this.plugin.saveSettings();
+
+    if (!this.sourceBytes || !this.canvasEl || !fs.existsSync(this.sourcePdfPath)) {
+      await Promise.all([saving, this.renderPreview(containerEl)]);
+      return;
+    }
+
+    this.generating = true;
+    this.setActionsEnabled(false);
+    this.revokeObjectUrl();
+    if (this.tempPdfPath !== this.sourcePdfPath) {
+      this.unlinkTempFile(this.tempPdfPath);
+    }
+    this.tempPdfPath = null;
+    this.nupFailed = false;
+    this.updatePageMeta(null);
+
+    try {
+      await this.displayPdf(this.canvasEl);
+    } catch (error) {
+      this.showPreviewError(this.canvasEl, error);
+    } finally {
+      this.generating = false;
+      this.setActionsEnabled(true);
+    }
+    await saving;
   }
 
   /** ヘッダーのメタ行（ノート名 / 用紙 / 向き / N-up / 枚数）を組み立てる */
   buildMetaText(pageCount) {
     const nup = normalizePagesPerSheet(this.settings.pagesPerSheet);
-    const orientation = this.settings.landscape ? 'Landscape' : 'Portrait';
+    const orientation = this.settings.landscape ? t('landscape') : t('portrait');
     if (typeof pageCount !== 'number') {
-      return `${this.file.basename} / ${this.settings.pageSize} / ${orientation} / Generating…`;
+      return `${this.file.basename} / ${this.settings.pageSize} / ${orientation} / ${t('generating')}`;
     }
 
-    const nupLabel = this.nupFailed ? '1-up (imposition failed)' : `${nup}-up`;
+    const nupLabel = this.nupFailed ? t('impositionFailedLabel') : `${nup}-up`;
     const physicalOrientation =
       !this.nupFailed && nup === 2
         ? this.settings.landscape
-          ? ' / sheet is portrait'
-          : ' / sheet is landscape'
+          ? ` / ${t('sheetPortrait')}`
+          : ` / ${t('sheetLandscape')}`
         : '';
     const logical =
       typeof this.logicalPageCount === 'number' && nup !== 1 && !this.nupFailed
-        ? ` (${this.logicalPageCount} logical pages)`
+        ? t('logicalPages', this.logicalPageCount)
         : '';
-    const sheetWord = pageCount === 1 ? 'sheet' : 'sheets';
-    return `${this.file.basename} / ${this.settings.pageSize} / ${orientation} / ${nupLabel}${physicalOrientation} / ${pageCount} ${sheetWord}${logical}`;
+    return `${this.file.basename} / ${this.settings.pageSize} / ${orientation} / ${nupLabel}${physicalOrientation} / ${t('sheets', pageCount)}${logical}`;
   }
 
   /** 生成後の物理ページ数をメタ行へ反映する */
@@ -248,6 +304,7 @@ class PdfPreviewModal extends Modal {
 
   /** blob URL と OS temp のソース PDF / 表示用 PDF を削除する */
   cleanupTempPdf() {
+    this.sourceBytes = null;
     this.revokeObjectUrl();
     this.unlinkTempFile(this.tempPdfPath);
     if (this.sourcePdfPath && this.sourcePdfPath !== this.tempPdfPath) {
@@ -286,7 +343,7 @@ class PdfPreviewModal extends Modal {
     this.canvasEl = canvas;
     canvas.createDiv({
       cls: 'pdf-preview-preview-empty',
-      text: 'Generating a PDF with the same print-to-PDF path as Obsidian…',
+      text: t('generatingLong'),
     });
     this.updatePageMeta(null);
     this.refreshNupSettings();
@@ -310,7 +367,7 @@ class PdfPreviewModal extends Modal {
       await sleep(PRINT_SETTLE_MS);
 
       if (!bodyWrapper.textContent || !bodyWrapper.textContent.trim()) {
-        throw new Error('The print source is empty. Markdown rendering may have failed.');
+        throw new Error(t('emptySource'));
       }
 
       const sourcePath = this.makeTempPdfPath('src');
@@ -322,72 +379,95 @@ class PdfPreviewModal extends Modal {
       this.detachPrintSource();
 
       if (!fs.existsSync(sourcePath)) {
-        throw new Error('The PDF file was not created.');
+        throw new Error(t('pdfNotCreated'));
       }
       const sourceBytes = fs.readFileSync(sourcePath);
       this.logicalPageCount =
         estimatePdfPageCount(sourceBytes) || (await countPdfPages(sourceBytes));
 
-      let displayBytes = sourceBytes;
-      const pagesPerSheet = normalizePagesPerSheet(this.settings.pagesPerSheet);
-      if (pagesPerSheet !== 1) {
-        try {
-          displayBytes = await imposePdf(sourceBytes, this.settings);
-        } catch (imposeError) {
-          this.nupFailed = true;
-          displayBytes = sourceBytes;
-          new Notice(`Imposition failed, so the preview is 1-up: ${imposeError.message}`);
-        }
-      }
-
-      let displayPath = sourcePath;
-      if (displayBytes !== sourceBytes) {
-        displayPath = this.makeTempPdfPath('nup');
-        fs.writeFileSync(displayPath, displayBytes);
-      }
-
-      this.tempPdfPath = displayPath;
-      const pageCount =
-        estimatePdfPageCount(displayBytes) ||
-        (await countPdfPages(displayBytes)) ||
-        countPhysicalPages(this.logicalPageCount, this.nupFailed ? 1 : pagesPerSheet);
-      this.objectUrl = URL.createObjectURL(
-        new Blob([displayBytes], { type: 'application/pdf' })
-      );
-
-      canvas.empty();
-      const frame = canvas.createEl('iframe', {
-        cls: 'pdf-preview-pdf-frame',
-        attr: {
-          title: 'PDF preview',
-          src: this.objectUrl,
-        },
-      });
-      frame.setAttr('type', 'application/pdf');
-
-      this.updatePageMeta(pageCount);
+      this.sourceBytes = sourceBytes;
+      await this.displayPdf(canvas);
     } catch (error) {
-      this.detachPrintSource();
-      this.cleanupTempPdf();
-      canvas.empty();
-      canvas.createDiv({
-        cls: 'pdf-preview-preview-empty',
-        text: `Could not generate the preview: ${error.message}`,
-      });
-      this.updatePageMeta(null);
-      if (this.metaEl) {
-        this.metaEl.setText(`${this.file.basename} / Preview failed`);
-      }
+      this.showPreviewError(canvas, error);
     } finally {
       this.generating = false;
       this.setActionsEnabled(true);
     }
   }
 
+  /** ソース PDF を必要に応じて面付けし、iframe に表示する */
+  async displayPdf(canvas) {
+    const sourceBytes = this.sourceBytes;
+    let displayBytes = sourceBytes;
+    const pagesPerSheet = normalizePagesPerSheet(this.settings.pagesPerSheet);
+    if (pagesPerSheet !== 1) {
+      try {
+        displayBytes = await imposePdf(sourceBytes, this.settings);
+      } catch (imposeError) {
+        this.nupFailed = true;
+        displayBytes = sourceBytes;
+        new Notice(t('impositionFailed', imposeError.message));
+      }
+    }
+
+    if (this.closed) {
+      return;
+    }
+
+    let displayPath = this.sourcePdfPath;
+    if (displayBytes !== sourceBytes) {
+      displayPath = this.makeTempPdfPath('nup');
+      fs.writeFileSync(displayPath, displayBytes);
+    }
+
+    this.tempPdfPath = displayPath;
+    const pageCount =
+      estimatePdfPageCount(displayBytes) ||
+      (await countPdfPages(displayBytes)) ||
+      countPhysicalPages(this.logicalPageCount, this.nupFailed ? 1 : pagesPerSheet);
+    if (this.closed) {
+      return;
+    }
+
+    this.objectUrl = URL.createObjectURL(
+      new Blob([displayBytes], { type: 'application/pdf' })
+    );
+
+    canvas.empty();
+    const frame = canvas.createEl('iframe', {
+      cls: 'pdf-preview-pdf-frame',
+      attr: {
+        title: t('title'),
+        src: this.objectUrl,
+      },
+    });
+    frame.setAttr('type', 'application/pdf');
+
+    this.updatePageMeta(pageCount);
+  }
+
+  /** 一時ファイルを片付け、生成失敗を表示する */
+  showPreviewError(canvas, error) {
+    if (!canvas) {
+      return;
+    }
+    this.detachPrintSource();
+    this.cleanupTempPdf();
+    canvas.empty();
+    canvas.createDiv({
+      cls: 'pdf-preview-preview-empty',
+      text: t('previewError', error.message),
+    });
+    this.updatePageMeta(null);
+    if (this.metaEl) {
+      this.metaEl.setText(`${this.file.basename} / ${t('previewFailed')}`);
+    }
+  }
+
   /** 表示中の PDF（面付け後）を利用者が選んだ場所へ保存する */
   async saveImposedPdf() {
     if (!this.tempPdfPath || !fs.existsSync(this.tempPdfPath)) {
-      new Notice('No PDF is ready to save. Generate the preview first.');
+      new Notice(t('nothingToSave'));
       return;
     }
 
@@ -397,7 +477,7 @@ class PdfPreviewModal extends Modal {
     try {
       if (dialog && typeof dialog.showSaveDialog === 'function') {
         const result = await dialog.showSaveDialog({
-          title: 'Save this layout',
+          title: t('saveLayout'),
           defaultPath: defaultName,
           filters: [{ name: 'PDF', extensions: ['pdf'] }],
         });
@@ -405,11 +485,11 @@ class PdfPreviewModal extends Modal {
           return;
         }
         fs.copyFileSync(this.tempPdfPath, result.filePath);
-        new Notice('Saved the PDF.');
+        new Notice(t('saved'));
         return;
       }
     } catch (error) {
-      new Notice(`Could not save the PDF: ${error.message}`);
+      new Notice(t('saveError', error.message));
       return;
     }
 
@@ -422,11 +502,11 @@ class PdfPreviewModal extends Modal {
       });
       link.click();
       link.remove();
-      new Notice('Started downloading the PDF.');
+      new Notice(t('downloadStarted'));
       return;
     }
 
-    new Notice('Could not open the save dialog.');
+    new Notice(t('saveDialogError'));
   }
 
   /** Obsidian 標準の PDF 書き出しコマンドを実行 */
@@ -434,13 +514,13 @@ class PdfPreviewModal extends Modal {
     const found = EXPORT_COMMAND_IDS.some((id) => this.app.commands.findCommand(id));
     if (!found) {
       new Notice(
-        'Could not find the PDF export command. Use Export to PDF from Obsidian instead.'
+        t('exportNotFoundModal')
       );
       return;
     }
     this.close();
     await executeObsidianExportPdf(this.app, {
-      noticeOnSuccess: 'Opened the Obsidian PDF export dialog.',
+      noticeOnSuccess: t('exportOpenedModal'),
     });
   }
 
@@ -450,7 +530,7 @@ class PdfPreviewModal extends Modal {
    */
   printPreview() {
     if (!this.tempPdfPath || !fs.existsSync(this.tempPdfPath)) {
-      new Notice('No PDF is ready to print. Generate the preview first.');
+      new Notice(t('nothingToPrint'));
       return;
     }
 
@@ -458,7 +538,7 @@ class PdfPreviewModal extends Modal {
     try {
       if (electron && electron.shell && typeof electron.shell.openPath === 'function') {
         electron.shell.openPath(this.tempPdfPath);
-        new Notice('Opened the generated PDF. Print it from that viewer.');
+        new Notice(t('printOpened'));
         return;
       }
     } catch (_error) {
@@ -470,11 +550,12 @@ class PdfPreviewModal extends Modal {
       return;
     }
 
-    new Notice('Could not open the PDF for printing.');
+    new Notice(t('printError'));
   }
 
   /** 印刷ソース、一時 PDF、MarkdownRenderer 用 Component を破棄する */
   onClose() {
+    this.closed = true;
     this.detachPrintSource();
     this.cleanupTempPdf();
     this.component.unload();

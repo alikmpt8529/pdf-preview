@@ -60,8 +60,11 @@ Local development can also copy the source modules without bundling. Community r
 1. Open a Markdown note.
 2. Select the file ribbon icon, or run **PDF Preview: Open preview** from the command palette.
 3. Check the layout in the preview. Select **Regenerate** if you need to rebuild the PDF.
-4. Select **Save this layout** to save the preview PDF, including 2-up or 4-up layout.
-5. Select **Export PDF** to open Obsidian's 1-up export dialog.
+4. To place several pages on one sheet, change **Pages per sheet** in the preview. Your choice is saved to the settings.
+5. Select **Save this layout** to save the preview PDF, including 2-up or 4-up layout.
+6. Select **Export PDF** to open Obsidian's 1-up export dialog.
+
+This README uses the English labels. The plugin shows Japanese when Obsidian is in Japanese. You can change this under **Settings → PDF Preview → Language**.
 
 ## Settings
 
@@ -71,6 +74,7 @@ The first group has no heading. **Page imposition** is a separate section.
 
 | Setting | Description |
 |---------|-------------|
+| Language | Same as Obsidian (default) / English / 日本語 |
 | Sync with Obsidian | Use `pdfExportSettings` from the vault config folder |
 | Paper size | A3 / A4 / A5 / Legal / Letter / Tabloid |
 | Landscape | Preview in landscape |

@@ -122,6 +122,7 @@ const pluginSources = [
   'extensions/pdf-preview/render.js',
   'extensions/pdf-preview/print-to-pdf.js',
   'extensions/pdf-preview/nup.js',
+  'extensions/pdf-preview/i18n.js',
 ];
 for (const rel of pluginSources) {
   const source = read(rel);

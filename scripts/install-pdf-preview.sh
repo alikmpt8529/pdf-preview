@@ -134,6 +134,7 @@ disable = sys.argv[4].lower() == "true"
 data_path = Path(sys.argv[5])
 
 default_data = {
+    "language": "auto",
     "pageSize": "A4",
     "landscape": False,
     "margin": "0",
@@ -187,5 +188,5 @@ else
   echo "反映手順:"
   echo "  1. Obsidian で対象 vault を開く"
   echo "  2. 設定 > コミュニティプラグイン で '${PLUGIN_ID}' が ON か確認"
-  echo "  3. ノートを開き、コマンド「PDF Preview: Open preview」を実行"
+  echo "  3. ノートを開き、コマンド「PDF Preview: Open preview」（日本語表示では「PDF Preview: プレビューを開く」）を実行"
 fi

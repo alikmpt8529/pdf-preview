@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0
+
+- Change **Pages per sheet** directly in the preview. The choice is saved and applied without regenerating the source PDF.
+- Add a **Language** setting: Same as Obsidian, English, or 日本語.
+
 ## 1.4.0
 
 - Add N-up preview: place 1, 2, or 4 logical pages on one sheet.
